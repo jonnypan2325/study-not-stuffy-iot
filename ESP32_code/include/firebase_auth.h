@@ -5,8 +5,10 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include "events.h"
 #include "iot_ca_certs.h"
 #include "provision.h"
+#include "watchdog.h"
 
 constexpr uint32_t TOKEN_REFRESH_MARGIN_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REFRESH_RETRY_MS = 30000;
@@ -18,6 +20,7 @@ uint32_t authExpiresAtMs = 0;
 bool authForceRefresh = false;
 uint32_t authLastRefreshTryMs = 0;
 bool authRefreshTried = false;
+uint32_t authFailStreak = 0;
 
 void fbForceRefresh() {
   authForceRefresh = true;
@@ -67,12 +70,14 @@ String authErrorReason(const String& body) {
 // One short-lived TLS connection per call, so the RTDB connection stays alive.
 // Returns the HTTP code; on success `response` holds the body.
 int authPost(const String& url, const char* contentType, const String& body, String& response) {
+  wdtFeed();
   WiFiClientSecure client;
   client.setCACert(useWrongCa ? WRONG_CA_PEM : GOOGLE_ROOTS_PEM);
+  client.setHandshakeTimeout(8);
   HTTPClient https;
   response = "";
   if (!https.begin(client, url)) return -1;
-  https.setTimeout(10000);
+  https.setTimeout(8000);
   https.addHeader("Content-Type", contentType);
   const int code = https.POST(body);
   if (code > 0) response = https.getString();
@@ -85,17 +90,19 @@ int authPost(const String& url, const char* contentType, const String& body, Str
   return code;
 }
 
-void authLogFailure(int code, const String& response) {
-  if (code < 0) {
-    Serial.printf("[AUTH] failed: HTTP %d %s\n", code, HTTPClient::errorToString(code).c_str());
-  } else {
-    Serial.printf("[AUTH] failed: HTTP %d %s\n", code, authErrorReason(response).c_str());
-  }
+// Logs every failure to serial but only the first of a streak to the event queue, since
+// events cannot upload while sign-in is failing.
+void authLogFailure(const char* step, int code, const String& response) {
+  const String reason =
+      code < 0 ? HTTPClient::errorToString(code) : authErrorReason(response);
+  Serial.printf("[AUTH] failed: HTTP %d %s\n", code, reason.c_str());
+  if (authFailStreak++ == 0) eventLog("auth_fail", "%s http=%d %s", step, code, reason.c_str());
 }
 
 bool fbSignIn(const Creds& c) {
   if (c.apiKey.length() == 0 || c.devEmail.length() == 0 || c.devPass.length() == 0) {
     Serial.println("[AUTH] failed: api_key, dev_email or dev_pass missing (run PROVISION)");
+    if (authFailStreak++ == 0) eventLog("auth_fail", "signin credentials missing");
     return false;
   }
   JsonDocument req;
@@ -111,7 +118,7 @@ bool fbSignIn(const Creds& c) {
       "application/json", body, response);
   body = "";
   if (code != 200) {
-    authLogFailure(code, response);
+    authLogFailure("signin", code, response);
     return false;
   }
 
@@ -124,6 +131,7 @@ bool fbSignIn(const Creds& c) {
   if (deserializeJson(doc, response, DeserializationOption::Filter(filter)) ||
       !doc["idToken"].is<const char*>()) {
     Serial.println("[AUTH] failed: HTTP 200 unreadable reply");
+    if (authFailStreak++ == 0) eventLog("auth_fail", "signin unreadable reply");
     return false;
   }
   authIdToken = doc["idToken"].as<String>();
@@ -134,6 +142,8 @@ bool fbSignIn(const Creds& c) {
   authForceRefresh = false;
   Serial.printf("[AUTH] signed in (uid %s), token valid %lu s\n", authUid.c_str(),
                 (unsigned long)expiresIn);
+  authFailStreak = 0;
+  eventLog("auth_ok", "signin, token valid %lu s", (unsigned long)expiresIn);
   return true;
 }
 
@@ -144,7 +154,7 @@ bool fbRefresh(const Creds& c) {
   const int code = authPost("https://securetoken.googleapis.com/v1/token?key=" + c.apiKey,
                             "application/x-www-form-urlencoded", form, response);
   if (code != 200) {
-    authLogFailure(code, response);
+    authLogFailure("refresh", code, response);
     return false;
   }
   JsonDocument filter;
@@ -155,6 +165,7 @@ bool fbRefresh(const Creds& c) {
   if (deserializeJson(doc, response, DeserializationOption::Filter(filter)) ||
       !doc["id_token"].is<const char*>()) {
     Serial.println("[AUTH] failed: HTTP 200 unreadable reply");
+    if (authFailStreak++ == 0) eventLog("auth_fail", "refresh unreadable reply");
     return false;
   }
   authIdToken = doc["id_token"].as<String>();
@@ -163,6 +174,8 @@ bool fbRefresh(const Creds& c) {
   authExpiresAtMs = millis() + expiresIn * 1000UL;
   authForceRefresh = false;
   Serial.println("[AUTH] refreshed");
+  authFailStreak = 0;
+  eventLog("auth_refresh", "ok");
   return true;
 }
 

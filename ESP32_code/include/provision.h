@@ -3,16 +3,20 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include "devclock.h"
+#include "events.h"
 #include "iot_display.h"
 #include "iot_pins.h"
+#include "readings.h"
+#include "watchdog.h"
 
 // Defined in main.cpp; the console flips it for the CA WRONG / CA GOOD demo.
 extern bool useWrongCa;
 
-// Defined in firebase_auth.h: makes the next upload refresh the ID token.
-void fbForceRefresh();
 // Defined in uplink.h: sets useWrongCa and drops the kept-alive connection.
 void uplinkUseWrongCa(bool wrong);
+// Defined in main.cpp: sends queued events once, best effort, before a deliberate reboot.
+void flushEventsBestEffort();
 
 // Credentials live in "sns". The boot counter lives in "sns_boot" so FORGET never resets it:
 // boot numbers must stay unique for the lifetime of the board.
@@ -74,6 +78,7 @@ bool readLineBlocking(String& out, uint32_t timeoutMs) {
   out = "";
   const uint32_t start = millis();
   while (millis() - start < timeoutMs) {
+    wdtFeed();
     while (Serial.available() > 0) {
       const char c = Serial.read();
       if (c == '\n' || c == '\r') {
@@ -139,6 +144,7 @@ void runProvision() {
   }
   saveCreds(c);
   Serial.println("Saved. Rebooting.");
+  flushEventsBestEffort();
   Serial.flush();
   delay(200);
   ESP.restart();
@@ -164,6 +170,18 @@ void printStatus(uint32_t bootCount) {
   }
   Serial.printf("ca: %s\n", useWrongCa ? "WRONG" : "GOOD");
   Serial.printf("free_heap: %u\n", (unsigned)ESP.getFreeHeap());
+  Serial.printf("heap_min: %u\n", (unsigned)ESP.getMinFreeHeap());
+  if (clockSynced()) {
+    char iso[28];
+    clockLocalIso(clockNowMs(), iso, sizeof(iso));
+    Serial.printf("time: synced, %s\n", iso);
+  } else {
+    Serial.println("time: not synced");
+  }
+  Serial.printf("buffered_readings: %u\n", (unsigned)readingCount);
+  Serial.printf("event_queue: %u (dropped %lu)\n", (unsigned)eventCount,
+                (unsigned long)eventsDropped);
+  Serial.printf("last_tx_ms: %lu\n", (unsigned long)lastTxMs);
 }
 
 // Physical-presence check: a command that can stop collection runs only if someone presses
@@ -182,6 +200,7 @@ bool confirmWithButton1(const char* action) {
   bool confirmed = false;
   const uint32_t start = millis();
   while (millis() - start < CONFIRM_WINDOW_MS) {
+    wdtFeed();
     const bool down = digitalRead(IoTPins::BUTTON_1) == LOW;
     if (!down) {
       released = true;
@@ -198,6 +217,7 @@ bool confirmWithButton1(const char* action) {
     delay(5);
   }
   Serial.println(confirmed ? "Confirmed." : "Not confirmed (no button press). Nothing changed.");
+  eventLog("console", "%s %s", action, confirmed ? "confirmed" : "not confirmed");
   if (oled) iotDisplayLines(action, confirmed ? "Confirmed" : "Cancelled");
   return confirmed;
 }
@@ -212,24 +232,24 @@ void handleCommand(const String& line) {
     if (!confirmWithButton1("FORGET")) return;
     forgetCreds();
     Serial.println("Credentials erased. Rebooting.");
+    flushEventsBestEffort();
     Serial.flush();
     delay(200);
     ESP.restart();
   } else if (line == "PROVISION") {
     if (!confirmWithButton1("PROVISION")) return;
     runProvision();
-  } else if (line == "TOKEN REFRESH") {
-    fbForceRefresh();
-    Serial.println("Token refresh forced on the next upload.");
   } else if (line == "CA WRONG") {
     if (!confirmWithButton1("CA WRONG")) return;
     uplinkUseWrongCa(true);
     Serial.println("CA set: WRONG root (DigiCert Global Root G2); uploads should fail");
   } else if (line == "CA GOOD") {
+    eventLog("console", "CA GOOD");
     uplinkUseWrongCa(false);
     Serial.println("CA set: GOOD roots (GTS Root R1 + R4)");
   } else if (line.length() > 0) {
-    Serial.println("Commands: STATUS | FORGET | PROVISION | TOKEN REFRESH | CA WRONG | CA GOOD");
+    Serial.println(
+        "Commands: STATUS | FORGET | PROVISION | CA WRONG | CA GOOD");
   }
 }
 
@@ -259,6 +279,7 @@ void waitForCredentials() {
   Serial.println("No credentials stored. Type PROVISION to set them.");
   uint32_t lastPromptMs = millis();
   while (true) {
+    wdtFeed();
     consolePoll();
     if (millis() - lastPromptMs >= PROVISION_PROMPT_REPEAT_MS) {
       lastPromptMs = millis();

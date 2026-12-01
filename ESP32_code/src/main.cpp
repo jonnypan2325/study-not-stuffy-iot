@@ -3,12 +3,18 @@
 #include <ArduinoJson.h>
 #include <Wire.h>
 #include <SensirionI2CScd4x.h>
+#include <esp_system.h>
 #include "iot_pins.h"
 #include "iot_display.h"
 #include "iot_ca_certs.h"
+#include "watchdog.h"
+#include "devclock.h"
+#include "events.h"
+#include "readings.h"
 #include "provision.h"
 #include "firebase_auth.h"
 #include "uplink.h"
+#include "wifi_mgr.h"
 
 SensirionI2CScd4x scd4x;
 uint32_t seq = 0;
@@ -16,6 +22,10 @@ uint32_t bootCount = 0;
 Creds creds;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 30;
 constexpr uint32_t MEASUREMENT_INTERVAL_MS = 5000;
+// SCD41 automatic self-calibration assumes 400 ppm is seen at least weekly. A room that stays
+// occupied would be calibrated against the wrong baseline, so it stays off. Not persisted.
+constexpr bool SCD_AUTO_SELF_CALIBRATION = false;
+#define FW_BUILD __DATE__ " " __TIME__
 uint32_t lastMeasurementCheckMs = 0;
 
 // Set by the serial command "CA WRONG" to prove the device rejects an untrusted chain.
@@ -97,97 +107,259 @@ void checkButton2() {
   }
 }
 
-void connectWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-  
-  Serial.printf("\nConnecting to SSID: %s\n", creds.wifiSsid.c_str());
-  WiFi.mode(WIFI_STA); // Explicitly set station mode
-  WiFi.begin(creds.wifiSsid.c_str(), creds.wifiPass.c_str());
-
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED) {
-    // Poll the console every 50 ms so STATUS and FORGET work while Wi-Fi is failing.
-    for (int i = 0; i < 10; ++i) {
-      delay(50);
-      consolePoll();
-    }
-    Serial.print(".");
-    attempts++;
-    
-    // If it takes more than 15 seconds, print status and retry
-    if (attempts > 30) {
-      Serial.printf("\nConnection status code: %d (Refer to wl_status_t)", WiFi.status());
-      Serial.println("\nRetrying Wi-Fi connection...");
-      WiFi.disconnect();
-      WiFi.begin(creds.wifiSsid.c_str(), creds.wifiPass.c_str());
-      attempts = 0;
-    }
-  }
-  
-  Serial.print("\nConnected! IP Address: ");
-  Serial.println(WiFi.localIP());
-}
-
 // Sign-in failures retry at most this often; sampling continues meanwhile.
 constexpr uint32_t SIGN_IN_RETRY_MS = 30000;
 uint32_t lastSignInTryMs = 0;
+bool signInTried = false;
 
-void sendToFirebase(uint16_t co2, float tempC, float humPct) {
-  if (WiFi.status() != WL_CONNECTED) {
-    connectWiFi();
-  }
+constexpr size_t BODY_CAP = 12288;
+constexpr size_t BODY_SOFT_MAX = 11000;  // stop adding items past this, each item is under 400 B
+constexpr size_t MAX_BACKFILL_PER_PATCH = 20;
+constexpr size_t MAX_EVENTS_PER_PATCH = 16;
+char bodyBuf[BODY_CAP];
 
-  // seq advances even when the upload is skipped, so a gap stays visible in history.
-  const uint32_t thisSeq = ++seq;
-
-  // Determine threshold status
-  const char* status = "GREEN";
-  if (co2 > 1200) status = "RED";
-  else if (co2 >= 800) status = "YELLOW";
-
-  char key[24];
-  snprintf(key, sizeof(key), "b%04lu-s%06lu", (unsigned long)bootCount, (unsigned long)thisSeq);
-
-  if (!fbHasValidToken()) {
-    if (millis() - lastSignInTryMs >= SIGN_IN_RETRY_MS) {
-      lastSignInTryMs = millis();
-      fbSignIn(creds);
-    }
-    if (!fbHasValidToken()) {
-      Serial.printf("[PATCH] skipped (not signed in) | %s | CO2: %u ppm\n", key, co2);
+struct BodyWriter {
+  char* buf;
+  size_t cap;
+  size_t len = 0;
+  bool overflow = false;
+  BodyWriter(char* b, size_t c) : buf(b), cap(c) {}
+  void add(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+    if (overflow) return;
+    va_list args;
+    va_start(args, fmt);
+    const int n = vsnprintf(buf + len, cap - len, fmt, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= cap - len) {
+      overflow = true;
       return;
     }
+    len += n;
+  }
+};
+
+// Sampled when the reading is taken; only the live reading carries them.
+struct Health {
+  uint32_t heapFree;
+  uint32_t heapMin;
+  bool hasTxPrev;
+  uint32_t txMsPrev;
+};
+bool txSeen = false;
+
+void formatKey(char* key, size_t cap, uint32_t seqNo) {
+  snprintf(key, cap, "b%04lu-s%06lu", (unsigned long)bootCount, (unsigned long)seqNo);
+}
+
+void addTenths(BodyWriter& w, int v) {
+  w.add("%s%d.%d", v < 0 ? "-" : "", abs(v) / 10, abs(v) % 10);
+}
+
+void addTime(BodyWriter& w, int64_t devTs) {
+  if (devTs > 0) {
+    char iso[28];
+    clockLocalIso(devTs, iso, sizeof(iso));
+    w.add(",\"dev_ts\":%lld,\"dev_time\":\"%s\"", (long long)devTs, iso);
+  } else {
+    w.add(",\"time_synced\":false");
+  }
+}
+
+void addReading(BodyWriter& w, const Reading& r, bool backfill, const Health* h) {
+  static const char* const STATUS_NAMES[] = {"GREEN", "YELLOW", "RED"};
+  w.add("{\"device_id\":\"group12-esp32-01\",\"boot\":%lu,\"seq\":%lu,\"co2_ppm\":%u,\"temp_c\":",
+        (unsigned long)bootCount, (unsigned long)r.seq, r.co2);
+  addTenths(w, r.temp10);
+  w.add(",\"humidity_pct\":");
+  addTenths(w, r.hum10);
+  w.add(",\"status\":\"%s\",\"uptime_s\":%lu,\"server_ts\":{\".sv\":\"timestamp\"}",
+        STATUS_NAMES[r.status], (unsigned long)r.uptimeS);
+  if (r.rssi != RSSI_UNKNOWN) w.add(",\"wifi_rssi\":%d", r.rssi);
+  addTime(w, r.devTs);
+  if (h) {
+    w.add(",\"heap_free\":%lu,\"heap_min\":%lu", (unsigned long)h->heapFree,
+          (unsigned long)h->heapMin);
+    if (h->hasTxPrev) w.add(",\"tx_ms_prev\":%lu", (unsigned long)h->txMsPrev);
+  }
+  if (backfill) w.add(",\"backfill\":true");
+  w.add("}");
+}
+
+void addEvent(BodyWriter& w, const Event& e) {
+  w.add("\"events/b%04lu-e%06lu\":{\"type\":\"%s\",\"detail\":\"%s\",\"boot\":%lu,\"uptime_s\":%lu,"
+        "\"server_ts\":{\".sv\":\"timestamp\"}",
+        (unsigned long)bootCount, (unsigned long)e.num, e.type, e.detail, (unsigned long)bootCount,
+        (unsigned long)e.uptimeS);
+  if (e.devTs > 0) {
+    char iso[28];
+    clockLocalIso(e.devTs, iso, sizeof(iso));
+    w.add(",\"dev_ts\":%lld,\"dev_time\":\"%s\"", (long long)e.devTs, iso);
+  }
+  w.add("}");
+}
+
+struct BodyStats {
+  size_t backfilled = 0;
+  size_t events = 0;
+  uint32_t lastEventNum = 0;
+};
+
+// Newest reading first (latest + its history key), then the oldest buffered readings, then
+// events. Returns the body length, or 0 if there is nothing to send or it did not fit.
+size_t buildBody(bool withReadings, const Health& health, BodyStats& stats) {
+  BodyWriter w(bodyBuf, BODY_CAP);
+  w.add("{");
+  bool first = true;
+  char key[24];
+  if (withReadings && readingCount > 0) {
+    const Reading& newest = readingAt(readingCount - 1);
+    formatKey(key, sizeof(key), newest.seq);
+    w.add("\"latest\":");
+    addReading(w, newest, false, &health);
+    w.add(",\"history/%s\":", key);
+    addReading(w, newest, false, &health);
+    first = false;
+    const size_t older = readingCount - 1;
+    const size_t want = older < MAX_BACKFILL_PER_PATCH ? older : MAX_BACKFILL_PER_PATCH;
+    for (size_t i = 0; i < want && w.len < BODY_SOFT_MAX; ++i) {
+      const Reading& r = readingAt(i);
+      formatKey(key, sizeof(key), r.seq);
+      w.add(",\"history/%s\":", key);
+      addReading(w, r, true, nullptr);
+      ++stats.backfilled;
+    }
+  }
+  for (size_t i = 0; i < eventCount && i < MAX_EVENTS_PER_PATCH && w.len < BODY_SOFT_MAX; ++i) {
+    if (!first) w.add(",");
+    first = false;
+    addEvent(w, eventAt(i));
+    ++stats.events;
+    stats.lastEventNum = eventAt(i).num;
+  }
+  w.add("}");
+  if (w.overflow || first) return 0;
+  return w.len;
+}
+
+void flushEventsBestEffort() {
+  if (eventCount == 0 || !wifiIsUp() || !fbHasValidToken()) return;
+  BodyStats stats;
+  const size_t len = buildBody(false, Health{}, stats);
+  if (len == 0) return;
+  if (uplinkPatch(bodyBuf, len) == 200) eventsDropThrough(stats.lastEventNum);
+}
+
+uint32_t uploadFailStreak = 0;
+
+void tryUpload(const Health& health) {
+  if (readingCount == 0) return;
+  const Reading& newest = readingAt(readingCount - 1);
+  char key[24];
+  formatKey(key, sizeof(key), newest.seq);
+
+  if (!wifiIsUp()) {
+    Serial.printf("[PATCH] skipped (wifi down) | %s | buffered %u | CO2: %u ppm\n", key,
+                  (unsigned)readingCount, newest.co2);
+    return;
+  }
+  if (!fbHasValidToken()) {
+    Serial.printf("[PATCH] skipped (not signed in) | %s | buffered %u | CO2: %u ppm\n", key,
+                  (unsigned)readingCount, newest.co2);
+    return;
   }
   if (!fbRefreshIfDue(creds)) {
-    Serial.printf("[PATCH] skipped (token expired) | %s | CO2: %u ppm\n", key, co2);
+    Serial.printf("[PATCH] skipped (token expired) | %s | buffered %u | CO2: %u ppm\n", key,
+                  (unsigned)readingCount, newest.co2);
     return;
   }
 
-  // One request writes latest and a history entry keyed by boot+seq, so a retry overwrites
-  // the same key instead of adding a duplicate.
-  JsonDocument reading;
-  reading["device_id"] = "group12-esp32-01";
-  reading["boot"] = bootCount;
-  reading["seq"] = thisSeq;
-  reading["co2_ppm"] = co2;
-  reading["temp_c"] = roundf(tempC * 10.0f) / 10.0f;
-  reading["humidity_pct"] = roundf(humPct * 10.0f) / 10.0f;
-  reading["status"] = status;
-  reading["wifi_rssi"] = WiFi.RSSI();
-  reading["server_ts"][".sv"] = "timestamp";  // Firebase fills in UTC ms
+  BodyStats stats;
+  const size_t len = buildBody(true, health, stats);
+  if (len == 0) {
+    Serial.printf("[PATCH] skipped (body build failed) | %s\n", key);
+    return;
+  }
+  const uint16_t co2 = newest.co2;
+  const uint32_t t0 = millis();
+  const int code = uplinkPatch(bodyBuf, len);
+  lastTxMs = millis() - t0;
+  txSeen = true;
 
-  JsonDocument doc;
-  doc["latest"] = reading;
-  doc[String("history/") + key] = reading;
-  String body;
-  serializeJson(doc, body);
+  if (code == 200) {
+    readingDropOldest(stats.backfilled);
+    readingDropNewest();
+    if (stats.events > 0) eventsDropThrough(stats.lastEventNum);
+    if (uploadFailStreak > 0) {
+      eventLog("upload_fail", "recovered after n=%lu", (unsigned long)uploadFailStreak);
+      uploadFailStreak = 0;
+    }
+    Serial.printf("[PATCH] HTTP %d | %s | +%u backfilled, %u events | %lu ms | CO2: %u ppm\n",
+                  code, key, (unsigned)stats.backfilled, (unsigned)stats.events,
+                  (unsigned long)lastTxMs, co2);
+  } else {
+    if (uploadFailStreak++ == 0) eventLog("upload_fail", "first http=%d", code);
+    Serial.printf("[PATCH] HTTP %d | %s | kept %u buffered | %lu ms | CO2: %u ppm\n", code, key,
+                  (unsigned)readingCount, (unsigned long)lastTxMs, co2);
+  }
+}
 
-  const int httpCode = uplinkPatch(body);
-  Serial.printf("[PATCH] HTTP %d | %s | CO2: %u ppm | Temp: %.1f C\n", httpCode, key, co2, tempC);
+void storeAndUpload(uint16_t co2, float tempC, float humPct) {
+  Reading r{};
+  r.devTs = clockNowMs();
+  r.seq = ++seq;
+  r.uptimeS = millis() / 1000;
+  r.co2 = co2;
+  r.temp10 = (int16_t)lroundf(tempC * 10.0f);
+  r.hum10 = (int16_t)lroundf(humPct * 10.0f);
+  r.rssi = wifiIsUp() ? (int8_t)constrain(WiFi.RSSI(), -126, 0) : RSSI_UNKNOWN;
+  r.status = co2 > 1200 ? STATUS_RED : (co2 >= 800 ? STATUS_YELLOW : STATUS_GREEN);
+
+  Health health{ESP.getFreeHeap(), ESP.getMinFreeHeap(), txSeen, lastTxMs};
+  readingPush(r);
+  tryUpload(health);
+}
+
+void authService() {
+  if (!wifiIsUp() || fbHasValidToken()) return;
+  if (signInTried && millis() - lastSignInTryMs < SIGN_IN_RETRY_MS) return;
+  signInTried = true;
+  lastSignInTryMs = millis();
+  fbSignIn(creds);
+}
+
+// Drops are reported at most every 5 minutes so an overflow cannot flood the queue.
+void reportDrops() {
+  static uint32_t lastReportMs = 0;
+  static bool reported = false;
+  if (readingsDropped == 0 && eventsDropped == 0) return;
+  if (reported && millis() - lastReportMs < 300000) return;
+  reported = true;
+  lastReportMs = millis();
+  const uint32_t r = readingsDropped, e = eventsDropped;
+  readingsDropped = 0;
+  eventsDropped = 0;
+  eventLog("buffer_overflow", "readings=%lu events=%lu", (unsigned long)r, (unsigned long)e);
+}
+
+const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_EXT: return "EXT";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "UNKNOWN";
+  }
 }
 
 void setup() {
   Serial.begin(115200);
+  wdtBegin();
   pinMode(IoTPins::BUTTON_1, INPUT_PULLUP);
   pinMode(IoTPins::BUTTON_2, INPUT_PULLUP);
   delay(500);
@@ -196,10 +368,17 @@ void setup() {
   Wire.begin(21, 22);
   scd4x.begin(Wire);
 
-  // Stop any ongoing measurement before starting periodic mode
+  // Settings can only change while periodic measurement is stopped.
   scd4x.stopPeriodicMeasurement();
   delay(500);
-  
+  const int16_t ascErr = scd4x.setAutomaticSelfCalibration(SCD_AUTO_SELF_CALIBRATION ? 1 : 0);
+  char ascText[16];
+  if (ascErr != 0) {
+    snprintf(ascText, sizeof(ascText), "err%d", ascErr);
+  } else {
+    snprintf(ascText, sizeof(ascText), "%s", SCD_AUTO_SELF_CALIBRATION ? "on" : "off");
+  }
+
   int16_t err = scd4x.startPeriodicMeasurement();
   if (err != 0) {
     Serial.printf("SCD40 start error: %d\n", err);
@@ -209,42 +388,53 @@ void setup() {
 
   bootCount = bumpBootCount();
   Serial.printf("Boot #%lu\n", (unsigned long)bootCount);
+  eventLog("boot", "reset=%s fw=%s asc=%s", resetReasonName(esp_reset_reason()), FW_BUILD,
+           ascText);
   consoleBegin(bootCount);
   if (!loadCreds(creds)) waitForCredentials();
-  Serial.println("Console: STATUS | PROVISION | FORGET | TOKEN REFRESH | CA WRONG | CA GOOD (any time)");
+  Serial.println(
+      "Console: STATUS | PROVISION | FORGET | CA WRONG | CA GOOD (any time)");
 
-  connectWiFi();
   uplinkInit();
-  lastSignInTryMs = millis();
-  fbSignIn(creds);
+  wifiStart();
   lastMeasurementCheckMs = millis();
 }
 
 void loop() {
+  wdtFeed();
   consolePoll();
   checkButton2();
+  if (wifiService()) uplinkClient.stop();
+
+  static bool timeSyncLogged = false;
+  if (!timeSyncLogged && clockSynced()) {
+    timeSyncLogged = true;
+    eventLog("time_sync", "ntp");
+  }
 
   const uint32_t now = millis();
-  if (now - lastMeasurementCheckMs < MEASUREMENT_INTERVAL_MS) return;
-  lastMeasurementCheckMs = now;
+  if (now - lastMeasurementCheckMs >= MEASUREMENT_INTERVAL_MS) {
+    lastMeasurementCheckMs = now;
 
-  bool dataReady = false;
-  uint16_t error = scd4x.getDataReadyFlag(dataReady);
-  if (!dataReady) {
-    Serial.println("Data not ready yet...");
-    return;
+    bool dataReady = false;
+    scd4x.getDataReadyFlag(dataReady);
+    if (!dataReady) {
+      Serial.println("Data not ready yet...");
+    } else {
+      uint16_t co2 = 0;
+      float tempC = 0.0f;
+      float humPct = 0.0f;
+      const int16_t err = scd4x.readMeasurement(co2, tempC, humPct);
+      if (err != 0 || co2 == 0) {
+        Serial.printf("Read error or invalid CO2 (err=%d, co2=%u)\n", err, co2);
+      } else {
+        recordCo2(co2);
+        storeAndUpload(co2, tempC, humPct);
+      }
+    }
   }
 
-  uint16_t co2 = 0;
-  float tempC = 0.0f;
-  float humPct = 0.0f;
-
-  int16_t err = scd4x.readMeasurement(co2, tempC, humPct);
-  if (err != 0 || co2 == 0) {
-    Serial.printf("Read error or invalid CO2 (err=%d, co2=%u)\n", err, co2);
-    return;
-  }
-
-  recordCo2(co2);
-  sendToFirebase(co2, tempC, humPct);
+  authService();
+  reportDrops();
+  delay(5);
 }

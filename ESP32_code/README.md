@@ -22,9 +22,11 @@ to Firebase Realtime Database over verified TLS.
 | `STATUS` | no | ssid, host, password/api_key/dev_pass set or missing, dev_email, boot count, uptime, Wi-Fi, CA mode, free heap |
 | `FORGET` | yes | erase the stored credentials and reboot (the boot counter is kept) |
 | `PROVISION` | yes | re-enter the credentials |
-| `TOKEN REFRESH` | no | force an ID token refresh on the next upload (testing; collection keeps running) |
 | `CA WRONG` | yes | use a root that cannot verify Google (TLS demo); uploads fail |
 | `CA GOOD` | no | back to the real root |
+
+`STATUS` also shows heap_min, time sync and local time, buffered readings, queued events and
+the last upload duration.
 
 Commands that can stop data collection need a Button 1 press at the device within 10 s, so
 software on a computer attached over USB cannot trigger them on its own.
@@ -40,8 +42,17 @@ software on a computer attached over USB cannot trigger them on its own.
 5. `PROVISION` the board with the web API key (Project settings > General), the device email
    and the device password.
 
+Readings also carry `dev_ts` (UTC ms) and `dev_time` (local ISO-8601) taken at measurement
+from NTP, `uptime_s`, and on the live reading `heap_free`, `heap_min` and `tx_ms_prev`. Before
+the first NTP sync `dev_ts` and `dev_time` are omitted and `time_synced` is `false`. While an
+upload fails, readings wait in a 1440-entry RAM buffer and are sent later under their original
+`b<boot>-s<seq>` keys with `backfill: true`. Boots, Wi-Fi drops, upload failures, auth
+events and console actions are written to `events/b<boot>-e<n>`. A 60 s task watchdog reboots a
+hung board; the next `boot` event shows the reset reason. SCD41 automatic self-calibration is
+turned off at every boot (`SCD_AUTO_SELF_CALIBRATION` in `main.cpp`).
+
 Each reading is one authenticated PATCH to `/devices/group12` that writes `latest` and
-`history/b<boot>-s<seq>`. Reads stay public until the dashboard gets a login.
+`history/b<boot>-s<seq>`, together with any backfill and queued events. Reads stay public until the dashboard gets a login.
 
 NVS is not encrypted: anyone with the board and a USB cable can dump the flash and read the
 credentials.

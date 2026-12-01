@@ -25,6 +25,12 @@
             "status": { ".validate": "newData.val() === 'GREEN' || newData.val() === 'YELLOW' || newData.val() === 'RED'" },
             "server_ts": { ".validate": "newData.val() === now" }
           }
+        },
+        "events": {
+          "$key": {
+            ".validate": "$key.matches(/^b[0-9]{4}-e[0-9]{6}$/) && newData.hasChildren(['type', 'boot', 'server_ts'])",
+            "server_ts": { ".validate": "newData.val() === now" }
+          }
         }
       }
     }
