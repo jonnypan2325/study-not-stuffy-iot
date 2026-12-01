@@ -1,0 +1,32 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "devices": {
+      "group12": {
+        ".read": true,
+        ".write": "auth != null && auth.uid === '613nGUtmYcgduKUBWneuLOdUKjP2'",
+        "latest": {
+          ".validate": "newData.hasChildren(['device_id', 'boot', 'seq', 'co2_ppm', 'status', 'server_ts'])",
+          "device_id": { ".validate": "newData.isString()" },
+          "boot": { ".validate": "newData.isNumber()" },
+          "seq": { ".validate": "newData.isNumber()" },
+          "co2_ppm": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 40000" },
+          "status": { ".validate": "newData.val() === 'GREEN' || newData.val() === 'YELLOW' || newData.val() === 'RED'" },
+          "server_ts": { ".validate": "newData.val() === now" }
+        },
+        "history": {
+          "$key": {
+            ".validate": "$key.matches(/^b[0-9]{4}-s[0-9]{6}$/) && newData.hasChildren(['device_id', 'boot', 'seq', 'co2_ppm', 'status', 'server_ts'])",
+            "device_id": { ".validate": "newData.isString()" },
+            "boot": { ".validate": "newData.isNumber()" },
+            "seq": { ".validate": "newData.isNumber()" },
+            "co2_ppm": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 40000" },
+            "status": { ".validate": "newData.val() === 'GREEN' || newData.val() === 'YELLOW' || newData.val() === 'RED'" },
+            "server_ts": { ".validate": "newData.val() === now" }
+          }
+        }
+      }
+    }
+  }
+}

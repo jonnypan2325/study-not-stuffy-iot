@@ -10,21 +10,38 @@ to Firebase Realtime Database over verified TLS.
 3. Type `PROVISION` and press Enter (any time; a board with no stored credentials waits for
    it instead of starting).
 4. Press **Button 1** on the device within 10 s to confirm.
-5. Answer the prompts: `wifi_ssid`, `wifi_pass` (not echoed), `fb_host`
-   (`https://...`, no trailing slash). The board prints `Saved. Rebooting.` and restarts.
+5. Answer the prompts (secrets are not echoed): `wifi_ssid`, `wifi_pass`, `fb_host`
+   (`https://...`, no trailing slash), `api_key` (the Firebase web API key), `dev_email` and
+   `dev_pass` (the device user, see Firebase setup). The board prints `Saved. Rebooting.` and
+   restarts.
 
 ## Serial commands
 
 | Command | Button 1 confirm | Effect |
 |---|---|---|
-| `STATUS` | no | ssid, host, password set/missing, boot count, uptime, Wi-Fi, CA mode, free heap |
+| `STATUS` | no | ssid, host, password/api_key/dev_pass set or missing, dev_email, boot count, uptime, Wi-Fi, CA mode, free heap |
 | `FORGET` | yes | erase the stored credentials and reboot (the boot counter is kept) |
 | `PROVISION` | yes | re-enter the credentials |
+| `TOKEN REFRESH` | no | force an ID token refresh on the next upload (testing; collection keeps running) |
 | `CA WRONG` | yes | use a root that cannot verify Google (TLS demo); uploads fail |
 | `CA GOOD` | no | back to the real root |
 
 Commands that can stop data collection need a Button 1 press at the device within 10 s, so
 software on a computer attached over USB cannot trigger them on its own.
+
+## Firebase setup
+
+1. Console > Authentication > Sign-in method: enable **Email/Password**.
+2. Authentication > Users: add one user for the device (an email and a strong password).
+   Copy its **User UID**.
+3. Authentication > Settings > User actions: disable **sign-up**, so nobody can add users.
+4. Realtime Database > Rules: paste `firebase/database.rules.json` and replace
+   `DEVICE_UID_PLACEHOLDER` with the UID. Publish.
+5. `PROVISION` the board with the web API key (Project settings > General), the device email
+   and the device password.
+
+Each reading is one authenticated PATCH to `/devices/group12` that writes `latest` and
+`history/b<boot>-s<seq>`. Reads stay public until the dashboard gets a login.
 
 NVS is not encrypted: anyone with the board and a USB cable can dump the flash and read the
 credentials.

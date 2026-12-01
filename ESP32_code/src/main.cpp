@@ -1,13 +1,14 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
 #include <Wire.h>
 #include <SensirionI2CScd4x.h>
 #include "iot_pins.h"
 #include "iot_display.h"
 #include "iot_ca_certs.h"
 #include "provision.h"
+#include "firebase_auth.h"
+#include "uplink.h"
 
 SensirionI2CScd4x scd4x;
 uint32_t seq = 0;
@@ -127,61 +128,62 @@ void connectWiFi() {
   Serial.println(WiFi.localIP());
 }
 
-// Prints the mbedTLS error so a certificate failure is visible on serial
-// (an X509 verify failure shows as -9984).
-void reportTlsError(WiFiClientSecure& client) {
-  char msg[128];
-  const int code = client.lastError(msg, sizeof(msg));
-  if (code != 0) Serial.printf("TLS error %d: %s\n", code, msg);
-}
+// Sign-in failures retry at most this often; sampling continues meanwhile.
+constexpr uint32_t SIGN_IN_RETRY_MS = 30000;
+uint32_t lastSignInTryMs = 0;
 
 void sendToFirebase(uint16_t co2, float tempC, float humPct) {
   if (WiFi.status() != WL_CONNECTED) {
     connectWiFi();
   }
 
-  WiFiClientSecure client;
-  client.setCACert(useWrongCa ? WRONG_CA_PEM : FIREBASE_ROOT_CA_PEM);
-
-  HTTPClient https;
+  // seq advances even when the upload is skipped, so a gap stays visible in history.
+  const uint32_t thisSeq = ++seq;
 
   // Determine threshold status
   const char* status = "GREEN";
   if (co2 > 1200) status = "RED";
   else if (co2 >= 800) status = "YELLOW";
 
-  // Build JSON payload matching your Progress Report schema
-  String payload = "{";
-  payload += "\"device_id\":\"group12-esp32-01\",";
-  payload += "\"boot\":" + String(bootCount) + ",";
-  payload += "\"seq\":" + String(++seq) + ",";
-  payload += "\"co2_ppm\":" + String(co2) + ",";
-  payload += "\"temp_c\":" + String(tempC, 1) + ",";
-  payload += "\"humidity_pct\":" + String(humPct, 1) + ",";
-  payload += "\"status\":\"" + String(status) + "\",";
-  payload += "\"wifi_rssi\":" + String(WiFi.RSSI()) + ",";
-  payload += "\"server_ts\":{\".sv\":\"timestamp\"}"; // Firebase auto-inserts UTC ms timestamp
-  payload += "}";
+  char key[24];
+  snprintf(key, sizeof(key), "b%04lu-s%06lu", (unsigned long)bootCount, (unsigned long)thisSeq);
 
-  // 1. PUT to /latest.json for instant live dashboard display
-  String latestUrl = creds.fbHost + "/devices/group12/latest.json";
-  if (https.begin(client, latestUrl)) {
-    https.addHeader("Content-Type", "application/json");
-    int httpCode = https.PUT(payload);
-    Serial.printf("[PUT latest] HTTP %d\n", httpCode);
-    if (httpCode < 0) reportTlsError(client);
-    https.end();
+  if (!fbHasValidToken()) {
+    if (millis() - lastSignInTryMs >= SIGN_IN_RETRY_MS) {
+      lastSignInTryMs = millis();
+      fbSignIn(creds);
+    }
+    if (!fbHasValidToken()) {
+      Serial.printf("[PATCH] skipped (not signed in) | %s | CO2: %u ppm\n", key, co2);
+      return;
+    }
+  }
+  if (!fbRefreshIfDue(creds)) {
+    Serial.printf("[PATCH] skipped (token expired) | %s | CO2: %u ppm\n", key, co2);
+    return;
   }
 
-  // 2. POST to /history.json for historical time-series chart data
-  String historyUrl = creds.fbHost + "/devices/group12/history.json";
-  if (https.begin(client, historyUrl)) {
-    https.addHeader("Content-Type", "application/json");
-    int httpCode = https.POST(payload);
-    Serial.printf("[POST history] HTTP %d | CO2: %u ppm | Temp: %.1f C\n", httpCode, co2, tempC);
-    if (httpCode < 0) reportTlsError(client);
-    https.end();
-  }
+  // One request writes latest and a history entry keyed by boot+seq, so a retry overwrites
+  // the same key instead of adding a duplicate.
+  JsonDocument reading;
+  reading["device_id"] = "group12-esp32-01";
+  reading["boot"] = bootCount;
+  reading["seq"] = thisSeq;
+  reading["co2_ppm"] = co2;
+  reading["temp_c"] = roundf(tempC * 10.0f) / 10.0f;
+  reading["humidity_pct"] = roundf(humPct * 10.0f) / 10.0f;
+  reading["status"] = status;
+  reading["wifi_rssi"] = WiFi.RSSI();
+  reading["server_ts"][".sv"] = "timestamp";  // Firebase fills in UTC ms
+
+  JsonDocument doc;
+  doc["latest"] = reading;
+  doc[String("history/") + key] = reading;
+  String body;
+  serializeJson(doc, body);
+
+  const int httpCode = uplinkPatch(body);
+  Serial.printf("[PATCH] HTTP %d | %s | CO2: %u ppm | Temp: %.1f C\n", httpCode, key, co2, tempC);
 }
 
 void setup() {
@@ -209,9 +211,12 @@ void setup() {
   Serial.printf("Boot #%lu\n", (unsigned long)bootCount);
   consoleBegin(bootCount);
   if (!loadCreds(creds)) waitForCredentials();
-  Serial.println("Console: STATUS | PROVISION | FORGET | CA WRONG | CA GOOD (any time)");
+  Serial.println("Console: STATUS | PROVISION | FORGET | TOKEN REFRESH | CA WRONG | CA GOOD (any time)");
 
   connectWiFi();
+  uplinkInit();
+  lastSignInTryMs = millis();
+  fbSignIn(creds);
   lastMeasurementCheckMs = millis();
 }
 

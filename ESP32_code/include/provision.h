@@ -9,6 +9,11 @@
 // Defined in main.cpp; the console flips it for the CA WRONG / CA GOOD demo.
 extern bool useWrongCa;
 
+// Defined in firebase_auth.h: makes the next upload refresh the ID token.
+void fbForceRefresh();
+// Defined in uplink.h: sets useWrongCa and drops the kept-alive connection.
+void uplinkUseWrongCa(bool wrong);
+
 // Credentials live in "sns". The boot counter lives in "sns_boot" so FORGET never resets it:
 // boot numbers must stay unique for the lifetime of the board.
 constexpr const char* NVS_CREDS_NS = "sns";
@@ -19,7 +24,7 @@ constexpr uint32_t CONFIRM_WINDOW_MS = 10000;
 constexpr uint32_t CONFIRM_HOLD_MS = 50;
 
 struct Creds {
-  String wifiSsid, wifiPass, fbHost;
+  String wifiSsid, wifiPass, fbHost, apiKey, devEmail, devPass;
 };
 
 bool loadCreds(Creds& c) {
@@ -28,6 +33,9 @@ bool loadCreds(Creds& c) {
   c.wifiSsid = prefs.getString("wifi_ssid", "");
   c.wifiPass = prefs.getString("wifi_pass", "");
   c.fbHost = prefs.getString("fb_host", "");
+  c.apiKey = prefs.getString("api_key", "");
+  c.devEmail = prefs.getString("dev_email", "");
+  c.devPass = prefs.getString("dev_pass", "");
   prefs.end();
   return c.wifiSsid.length() > 0 && c.fbHost.length() > 0;
 }
@@ -38,6 +46,9 @@ void saveCreds(const Creds& c) {
   prefs.putString("wifi_ssid", c.wifiSsid);
   prefs.putString("wifi_pass", c.wifiPass);
   prefs.putString("fb_host", c.fbHost);
+  prefs.putString("api_key", c.apiKey);
+  prefs.putString("dev_email", c.devEmail);
+  prefs.putString("dev_pass", c.devPass);
   prefs.end();
 }
 
@@ -80,7 +91,7 @@ bool readLineBlocking(String& out, uint32_t timeoutMs) {
   return false;
 }
 
-// One entry per prompted field. Phase 3 adds apiKey, devEmail and devPass as new rows.
+// One entry per prompted field.
 enum class FieldKind { Plain, Url };
 struct ProvisionField {
   const char* prompt;
@@ -91,6 +102,9 @@ const ProvisionField PROVISION_FIELDS[] = {
     {"wifi_ssid?", FieldKind::Plain, &Creds::wifiSsid},
     {"wifi_pass?", FieldKind::Plain, &Creds::wifiPass},
     {"fb_host? (https://..., no trailing slash)", FieldKind::Url, &Creds::fbHost},
+    {"api_key? (Firebase web API key)", FieldKind::Plain, &Creds::apiKey},
+    {"dev_email? (device user)", FieldKind::Plain, &Creds::devEmail},
+    {"dev_pass? (device user password)", FieldKind::Plain, &Creds::devPass},
 };
 
 // Returns an error message, or nullptr if the value is acceptable.
@@ -105,7 +119,7 @@ const char* validateField(const ProvisionField& f, const String& v) {
 
 // Prompts for every field, saves, and reboots. Aborts without saving on a timeout.
 void runProvision() {
-  Serial.println("=== Provisioning (the Wi-Fi password is not echoed or stored in logs) ===");
+  Serial.println("=== Provisioning (typed secrets are not echoed or stored in logs) ===");
   Creds c;
   for (const ProvisionField& f : PROVISION_FIELDS) {
     while (true) {
@@ -136,11 +150,10 @@ void printStatus(uint32_t bootCount) {
   Serial.println("--- STATUS ---");
   Serial.printf("ssid: %s\n", c.wifiSsid.length() ? c.wifiSsid.c_str() : "(missing)");
   Serial.printf("fbHost: %s\n", c.fbHost.length() ? c.fbHost.c_str() : "(missing)");
-  if (c.wifiPass.length() > 0) {
-    Serial.println("password: set");
-  } else {
-    Serial.println("password: missing");
-  }
+  Serial.printf("password: %s\n", c.wifiPass.length() > 0 ? "set" : "missing");
+  Serial.printf("api_key: %s\n", c.apiKey.length() > 0 ? "set" : "missing");
+  Serial.printf("dev_email: %s\n", c.devEmail.length() ? c.devEmail.c_str() : "(missing)");
+  Serial.printf("dev_pass: %s\n", c.devPass.length() > 0 ? "set" : "missing");
   Serial.printf("boot: %lu\n", (unsigned long)bootCount);
   Serial.printf("uptime_s: %lu\n", (unsigned long)(millis() / 1000));
   if (WiFi.status() == WL_CONNECTED) {
@@ -205,15 +218,18 @@ void handleCommand(const String& line) {
   } else if (line == "PROVISION") {
     if (!confirmWithButton1("PROVISION")) return;
     runProvision();
+  } else if (line == "TOKEN REFRESH") {
+    fbForceRefresh();
+    Serial.println("Token refresh forced on the next upload.");
   } else if (line == "CA WRONG") {
     if (!confirmWithButton1("CA WRONG")) return;
-    useWrongCa = true;
+    uplinkUseWrongCa(true);
     Serial.println("CA set: WRONG root (DigiCert Global Root G2); uploads should fail");
   } else if (line == "CA GOOD") {
-    useWrongCa = false;
-    Serial.println("CA set: GOOD root (GTS Root R1)");
+    uplinkUseWrongCa(false);
+    Serial.println("CA set: GOOD roots (GTS Root R1 + R4)");
   } else if (line.length() > 0) {
-    Serial.println("Commands: STATUS | FORGET | PROVISION | CA WRONG | CA GOOD");
+    Serial.println("Commands: STATUS | FORGET | PROVISION | TOKEN REFRESH | CA WRONG | CA GOOD");
   }
 }
 
