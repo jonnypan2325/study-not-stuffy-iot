@@ -34,6 +34,13 @@ inline bool iotInitDisplay() {
   return true;
 }
 
+// Initializes the OLED on first use and retries on later calls if that failed.
+inline bool iotEnsureDisplay() {
+  static bool ready = false;
+  if (!ready) ready = iotInitDisplay();
+  return ready;
+}
+
 inline void iotDisplayLines(const String& line1,
                               const String& line2 = "",
                               const String& line3 = "",

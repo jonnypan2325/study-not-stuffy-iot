@@ -1,16 +1,30 @@
-# Lab 4: BLE Step Counter
+# Study Not Stuffy: ESP32 CO2 monitor
 
-You will build:
-- **Part A:** a BLE server on your ESP32. Your phone (nRF Connect or LightBlue) turns the red LED on and off.
-- **Part B:** a step counter. Calibrate the MPU-6050 at rest, sample it every 20 ms, count steps with a
-  threshold detector, show the count on the OLED and notify it to your phone only when it changes.
+Reads an SCD40 every 5 s, shows a CO2 forecast on the OLED (Button 2), and uploads each reading
+to Firebase Realtime Database over verified TLS.
 
-1. Open this folder in VS Code with PlatformIO. Build once.
-2. In `src/main.cpp`, set `TEAM_ID` to your team ID (for example `"T07"`). Your board will advertise as `IoT-T07`.
-3. Complete TODOs 1-6 (search for TODO). The MPU-6050 helpers from Lab 3 are already filled in.
-4. Upload, open the Serial Monitor (115200 baud), then connect from the phone app.
+## Setup (credentials live in the board's NVS, not in the code)
 
-BLE is built into the ESP32 Arduino core: nothing to add to `lib_deps`.
-Wiring: Stages 1-3 of the kit build. Nothing new. MPU-6050 at 0x68 (SDA 21, SCL 22), OLED on SPI
-(SCK 18, MOSI 23, CS 5, DC 16, RES 17), red LED on D2, Button 1 on D32 (resets the count and recalibrates).
-Tip: set `PLOT_SIGNAL = true` and open the Serial Plotter to tune `STEP_HIGH_G` / `STEP_LOW_G`.
+1. `pio run -t upload`
+2. `pio device monitor -b 115200`
+3. Type `PROVISION` and press Enter (any time; a board with no stored credentials waits for
+   it instead of starting).
+4. Press **Button 1** on the device within 10 s to confirm.
+5. Answer the prompts: `wifi_ssid`, `wifi_pass` (not echoed), `fb_host`
+   (`https://...`, no trailing slash). The board prints `Saved. Rebooting.` and restarts.
+
+## Serial commands
+
+| Command | Button 1 confirm | Effect |
+|---|---|---|
+| `STATUS` | no | ssid, host, password set/missing, boot count, uptime, Wi-Fi, CA mode, free heap |
+| `FORGET` | yes | erase the stored credentials and reboot (the boot counter is kept) |
+| `PROVISION` | yes | re-enter the credentials |
+| `CA WRONG` | yes | use a root that cannot verify Google (TLS demo); uploads fail |
+| `CA GOOD` | no | back to the real root |
+
+Commands that can stop data collection need a Button 1 press at the device within 10 s, so
+software on a computer attached over USB cannot trigger them on its own.
+
+NVS is not encrypted: anyone with the board and a USB cable can dump the flash and read the
+credentials.

@@ -7,10 +7,12 @@
 #include "iot_pins.h"
 #include "iot_display.h"
 #include "iot_ca_certs.h"
-#include "secrets.h"
+#include "provision.h"
 
 SensirionI2CScd4x scd4x;
 uint32_t seq = 0;
+uint32_t bootCount = 0;
+Creds creds;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 30;
 constexpr uint32_t MEASUREMENT_INTERVAL_MS = 5000;
 uint32_t lastMeasurementCheckMs = 0;
@@ -35,11 +37,7 @@ void recordCo2(uint16_t ppm) {
 }
 
 void showCo2Forecast() {
-  static bool displayReady = false;
-  if (!displayReady) {
-    displayReady = iotInitDisplay();
-    if (!displayReady) return;
-  }
+  if (!iotEnsureDisplay()) return;
 
   if (samplesUsed == 0) {
     iotDisplayLines("Waiting for CO2 data");
@@ -101,13 +99,17 @@ void checkButton2() {
 void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) return;
   
-  Serial.printf("\nConnecting to SSID: %s\n", WIFI_SSID);
+  Serial.printf("\nConnecting to SSID: %s\n", creds.wifiSsid.c_str());
   WiFi.mode(WIFI_STA); // Explicitly set station mode
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(creds.wifiSsid.c_str(), creds.wifiPass.c_str());
 
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
+    // Poll the console every 50 ms so STATUS and FORGET work while Wi-Fi is failing.
+    for (int i = 0; i < 10; ++i) {
+      delay(50);
+      consolePoll();
+    }
     Serial.print(".");
     attempts++;
     
@@ -116,7 +118,7 @@ void connectWiFi() {
       Serial.printf("\nConnection status code: %d (Refer to wl_status_t)", WiFi.status());
       Serial.println("\nRetrying Wi-Fi connection...");
       WiFi.disconnect();
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      WiFi.begin(creds.wifiSsid.c_str(), creds.wifiPass.c_str());
       attempts = 0;
     }
   }
@@ -151,6 +153,7 @@ void sendToFirebase(uint16_t co2, float tempC, float humPct) {
   // Build JSON payload matching your Progress Report schema
   String payload = "{";
   payload += "\"device_id\":\"group12-esp32-01\",";
+  payload += "\"boot\":" + String(bootCount) + ",";
   payload += "\"seq\":" + String(++seq) + ",";
   payload += "\"co2_ppm\":" + String(co2) + ",";
   payload += "\"temp_c\":" + String(tempC, 1) + ",";
@@ -161,7 +164,7 @@ void sendToFirebase(uint16_t co2, float tempC, float humPct) {
   payload += "}";
 
   // 1. PUT to /latest.json for instant live dashboard display
-  String latestUrl = String(FIREBASE_HOST) + "/devices/group12/latest.json";
+  String latestUrl = creds.fbHost + "/devices/group12/latest.json";
   if (https.begin(client, latestUrl)) {
     https.addHeader("Content-Type", "application/json");
     int httpCode = https.PUT(payload);
@@ -171,7 +174,7 @@ void sendToFirebase(uint16_t co2, float tempC, float humPct) {
   }
 
   // 2. POST to /history.json for historical time-series chart data
-  String historyUrl = String(FIREBASE_HOST) + "/devices/group12/history.json";
+  String historyUrl = creds.fbHost + "/devices/group12/history.json";
   if (https.begin(client, historyUrl)) {
     https.addHeader("Content-Type", "application/json");
     int httpCode = https.POST(payload);
@@ -183,6 +186,7 @@ void sendToFirebase(uint16_t co2, float tempC, float humPct) {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(IoTPins::BUTTON_1, INPUT_PULLUP);
   pinMode(IoTPins::BUTTON_2, INPUT_PULLUP);
   delay(500);
 
@@ -201,33 +205,18 @@ void setup() {
     Serial.println("SCD40 started successfully. Waiting 5s for first measurement...");
   }
 
+  bootCount = bumpBootCount();
+  Serial.printf("Boot #%lu\n", (unsigned long)bootCount);
+  consoleBegin(bootCount);
+  if (!loadCreds(creds)) waitForCredentials();
+  Serial.println("Console: STATUS | PROVISION | FORGET | CA WRONG | CA GOOD (any time)");
+
   connectWiFi();
   lastMeasurementCheckMs = millis();
 }
 
-void checkSerialCommand() {
-  static char line[16];
-  static size_t len = 0;
-  while (Serial.available() > 0) {
-    const char c = Serial.read();
-    if (c != '\n' && c != '\r') {
-      if (len < sizeof(line) - 1) line[len++] = c;
-      continue;
-    }
-    line[len] = '\0';
-    len = 0;
-    if (strcmp(line, "CA WRONG") == 0) {
-      useWrongCa = true;
-      Serial.println("CA set: WRONG root (DigiCert Global Root G2); uploads should fail");
-    } else if (strcmp(line, "CA GOOD") == 0) {
-      useWrongCa = false;
-      Serial.println("CA set: GOOD root (GTS Root R1)");
-    }
-  }
-}
-
 void loop() {
-  checkSerialCommand();
+  consolePoll();
   checkButton2();
 
   const uint32_t now = millis();
