@@ -43,6 +43,25 @@ keep that topic private, because anyone who knows it can read or send to it. The
 push when an alert starts (at most every 15 min) and one all-clear when CO2 has stayed out of red
 for 3 readings. Live readings in Firebase carry `alert`: `none`, `pending`, `active` or `snoozed`.
 
+## Signed readings
+
+The board's ATECC608A (slot 0, P-256) signs every reading it uploads, live and backfilled. The
+signed text is `device_id|boot|seq|co2_ppm|temp_c|humidity_pct|status|dev_ts`, with temperature
+and humidity at one decimal and `dev_ts` in UTC ms (0 if the clock was not synced). The reading
+carries that text as `msg` and the 64-byte signature (r||s) as `sig`; if the chip fails it carries
+`sig_err: true` and still uploads. The public key is at `/devices/group12/pubkey` and printed at
+boot with a fingerprint. The firmware only reads the chip and asks it to sign; it never writes or
+locks it.
+
+Verify one boot (needs `pip install cryptography`):
+
+    python3 tools/verify_signatures.py --host https://YOUR-DB.firebaseio.com --boot 25
+    python3 tools/verify_signatures.py --host https://YOUR-DB.firebaseio.com --boot 25 --tamper b0025-s000010
+
+The second form changes that entry's `co2_ppm` by +100 locally and must report FAIL. Compare the
+printed fingerprint with the one on the board's serial output, because the key stored in the
+database is only as trustworthy as that comparison.
+
 ## Firebase setup
 
 1. Console > Authentication > Sign-in method: enable **Email/Password**.

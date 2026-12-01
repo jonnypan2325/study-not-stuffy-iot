@@ -11,6 +11,7 @@
 #include "devclock.h"
 #include "events.h"
 #include "readings.h"
+#include "signing.h"
 #include "provision.h"
 #include "firebase_auth.h"
 #include "uplink.h"
@@ -228,8 +229,8 @@ constexpr uint32_t SIGN_IN_RETRY_MS = 30000;
 uint32_t lastSignInTryMs = 0;
 bool signInTried = false;
 
-constexpr size_t BODY_CAP = 12288;
-constexpr size_t BODY_SOFT_MAX = 11000;  // stop adding items past this, each item is under 400 B
+constexpr size_t BODY_CAP = 16384;
+constexpr size_t BODY_SOFT_MAX = 14000;  // stop adding items past this, each item is under 700 B
 constexpr size_t MAX_BACKFILL_PER_PATCH = 20;
 constexpr size_t MAX_EVENTS_PER_PATCH = 16;
 char bodyBuf[BODY_CAP];
@@ -281,8 +282,33 @@ void addTime(BodyWriter& w, int64_t devTs) {
   }
 }
 
+// The exact bytes that get signed. Same values and formatting as the JSON fields.
+void canonicalMsg(char* out, size_t cap, const Reading& r) {
+  static const char* const STATUS_NAMES[] = {"GREEN", "YELLOW", "RED"};
+  snprintf(out, cap, "group12-esp32-01|%lu|%lu|%u|%s%d.%d|%s%d.%d|%s|%lld",
+           (unsigned long)bootCount, (unsigned long)r.seq, r.co2, r.temp10 < 0 ? "-" : "",
+           abs(r.temp10) / 10, abs(r.temp10) % 10, r.hum10 < 0 ? "-" : "", abs(r.hum10) / 10,
+           abs(r.hum10) % 10, STATUS_NAMES[r.status], (long long)r.devTs);
+}
+
+struct Signed {
+  char msg[96];
+  char sig[129];
+  bool ok;
+};
+
+// Signed when the reading goes into a body, because the ring has no room for signatures.
+// After one failure the rest of the body is left unsigned instead of waiting on a dead chip.
+void signReading(const Reading& r, Signed& s, bool& chipGaveUp) {
+  s.ok = false;
+  if (!eccReady || chipGaveUp) return;
+  canonicalMsg(s.msg, sizeof(s.msg), r);
+  s.ok = signMessage(s.msg, s.sig);
+  if (!s.ok) chipGaveUp = true;
+}
+
 void addReading(BodyWriter& w, const Reading& r, bool backfill, const Health* h,
-                const char* alert = nullptr) {
+                const Signed& sg, const char* alert = nullptr) {
   static const char* const STATUS_NAMES[] = {"GREEN", "YELLOW", "RED"};
   w.add("{\"device_id\":\"group12-esp32-01\",\"boot\":%lu,\"seq\":%lu,\"co2_ppm\":%u,\"temp_c\":",
         (unsigned long)bootCount, (unsigned long)r.seq, r.co2);
@@ -293,6 +319,11 @@ void addReading(BodyWriter& w, const Reading& r, bool backfill, const Health* h,
         STATUS_NAMES[r.status], (unsigned long)r.uptimeS);
   if (r.rssi != RSSI_UNKNOWN) w.add(",\"wifi_rssi\":%d", r.rssi);
   addTime(w, r.devTs);
+  if (sg.ok) {
+    w.add(",\"msg\":\"%s\",\"sig\":\"%s\"", sg.msg, sg.sig);
+  } else {
+    w.add(",\"sig_err\":true");
+  }
   if (alert) w.add(",\"alert\":\"%s\"", alert);
   if (h) {
     w.add(",\"heap_free\":%lu,\"heap_min\":%lu", (unsigned long)h->heapFree,
@@ -320,7 +351,10 @@ struct BodyStats {
   size_t backfilled = 0;
   size_t events = 0;
   uint32_t lastEventNum = 0;
+  bool pubkey = false;
 };
+
+bool pubkeyPublished = false;
 
 // Newest reading first (latest + its history key), then the oldest buffered readings, then
 // events. Returns the body length, or 0 if there is nothing to send or it did not fit.
@@ -333,18 +367,22 @@ size_t buildBody(bool withReadings, const Health& health, BodyStats& stats) {
     const char* alertNow = alertName();
     const Reading& newest = readingAt(readingCount - 1);
     formatKey(key, sizeof(key), newest.seq);
+    bool chipGaveUp = false;
+    Signed sg;
+    signReading(newest, sg, chipGaveUp);
     w.add("\"latest\":");
-    addReading(w, newest, false, &health, alertNow);
+    addReading(w, newest, false, &health, sg, alertNow);
     w.add(",\"history/%s\":", key);
-    addReading(w, newest, false, &health, alertNow);
+    addReading(w, newest, false, &health, sg, alertNow);
     first = false;
     const size_t older = readingCount - 1;
     const size_t want = older < MAX_BACKFILL_PER_PATCH ? older : MAX_BACKFILL_PER_PATCH;
     for (size_t i = 0; i < want && w.len < BODY_SOFT_MAX; ++i) {
       const Reading& r = readingAt(i);
       formatKey(key, sizeof(key), r.seq);
+      signReading(r, sg, chipGaveUp);
       w.add(",\"history/%s\":", key);
-      addReading(w, r, true, nullptr);
+      addReading(w, r, true, nullptr, sg);
       ++stats.backfilled;
     }
   }
@@ -354,6 +392,12 @@ size_t buildBody(bool withReadings, const Health& health, BodyStats& stats) {
     addEvent(w, eventAt(i));
     ++stats.events;
     stats.lastEventNum = eventAt(i).num;
+  }
+  if (eccReady && !pubkeyPublished) {
+    if (!first) w.add(",");
+    first = false;
+    w.add("\"pubkey\":{\"pubkey\":\"%s\",\"pubkey_fp\":\"%s\"}", eccPubKeyHex, eccPubFp);
+    stats.pubkey = true;
   }
   w.add("}");
   if (w.overflow || first) return 0;
@@ -365,7 +409,10 @@ void flushEventsBestEffort() {
   BodyStats stats;
   const size_t len = buildBody(false, Health{}, stats);
   if (len == 0) return;
-  if (uplinkPatch(bodyBuf, len) == 200) eventsDropThrough(stats.lastEventNum);
+  if (uplinkPatch(bodyBuf, len) == 200) {
+    eventsDropThrough(stats.lastEventNum);
+    if (stats.pubkey) pubkeyPublished = true;
+  }
 }
 
 uint32_t uploadFailStreak = 0;
@@ -408,6 +455,7 @@ void tryUpload(const Health& health) {
     readingDropOldest(stats.backfilled);
     readingDropNewest();
     if (stats.events > 0) eventsDropThrough(stats.lastEventNum);
+    if (stats.pubkey) pubkeyPublished = true;
     if (uploadFailStreak > 0) {
       eventLog("upload_fail", "recovered after n=%lu", (unsigned long)uploadFailStreak);
       uploadFailStreak = 0;
@@ -517,6 +565,7 @@ void setup() {
   Serial.printf("Boot #%lu\n", (unsigned long)bootCount);
   eventLog("boot", "reset=%s fw=%s asc=%s", resetReasonName(esp_reset_reason()), FW_BUILD,
            ascText);
+  initSecureElement();
   consoleBegin(bootCount);
   if (!loadCreds(creds)) waitForCredentials();
   Serial.println(

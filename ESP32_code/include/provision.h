@@ -197,6 +197,14 @@ void printStatus(uint32_t bootCount) {
   Serial.printf("event_queue: %u (dropped %lu)\n", (unsigned)eventCount,
                 (unsigned long)eventsDropped);
   Serial.printf("last_tx_ms: %lu\n", (unsigned long)lastTxMs);
+  if (eccReady) {
+    Serial.printf("atecc: ok, pubkey fp %s\n", eccPubFp);
+  } else {
+    Serial.printf("atecc: fail (%s)\n", eccFailReason);
+  }
+  Serial.printf("signatures: %lu made, %lu failed, avg %lu ms\n", (unsigned long)eccSigsMade,
+                (unsigned long)eccSigFails,
+                (unsigned long)(eccSigsMade ? eccSigMsTotal / eccSigsMade : 0));
 }
 
 // Physical-presence check: a command that can stop collection runs only if someone presses
