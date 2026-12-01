@@ -17,6 +17,8 @@ extern bool useWrongCa;
 void uplinkUseWrongCa(bool wrong);
 // Defined in main.cpp: sends queued events once, best effort, before a deliberate reboot.
 void flushEventsBestEffort();
+// Defined in main.cpp: called when a confirm prompt ends so its Button 1 press is not a snooze.
+void noteConfirmEnded();
 
 // Credentials live in "sns". The boot counter lives in "sns_boot" so FORGET never resets it:
 // boot numbers must stay unique for the lifetime of the board.
@@ -28,7 +30,7 @@ constexpr uint32_t CONFIRM_WINDOW_MS = 10000;
 constexpr uint32_t CONFIRM_HOLD_MS = 50;
 
 struct Creds {
-  String wifiSsid, wifiPass, fbHost, apiKey, devEmail, devPass;
+  String wifiSsid, wifiPass, fbHost, apiKey, devEmail, devPass, ntfyTopic;
 };
 
 bool loadCreds(Creds& c) {
@@ -40,6 +42,7 @@ bool loadCreds(Creds& c) {
   c.apiKey = prefs.getString("api_key", "");
   c.devEmail = prefs.getString("dev_email", "");
   c.devPass = prefs.getString("dev_pass", "");
+  c.ntfyTopic = prefs.getString("ntfy_topic", "");
   prefs.end();
   return c.wifiSsid.length() > 0 && c.fbHost.length() > 0;
 }
@@ -53,6 +56,7 @@ void saveCreds(const Creds& c) {
   prefs.putString("api_key", c.apiKey);
   prefs.putString("dev_email", c.devEmail);
   prefs.putString("dev_pass", c.devPass);
+  prefs.putString("ntfy_topic", c.ntfyTopic);
   prefs.end();
 }
 
@@ -97,7 +101,7 @@ bool readLineBlocking(String& out, uint32_t timeoutMs) {
 }
 
 // One entry per prompted field.
-enum class FieldKind { Plain, Url };
+enum class FieldKind { Plain, Url, Topic };
 struct ProvisionField {
   const char* prompt;
   FieldKind kind;
@@ -110,6 +114,7 @@ const ProvisionField PROVISION_FIELDS[] = {
     {"api_key? (Firebase web API key)", FieldKind::Plain, &Creds::apiKey},
     {"dev_email? (device user)", FieldKind::Plain, &Creds::devEmail},
     {"dev_pass? (device user password)", FieldKind::Plain, &Creds::devPass},
+    {"ntfy_topic? (- for none)", FieldKind::Topic, &Creds::ntfyTopic},
 };
 
 // Returns an error message, or nullptr if the value is acceptable.
@@ -118,6 +123,13 @@ const char* validateField(const ProvisionField& f, const String& v) {
   if (f.kind == FieldKind::Url) {
     if (!v.startsWith("https://")) return "must start with https://";
     if (v.endsWith("/")) return "must not end with /";
+  }
+  if (f.kind == FieldKind::Topic && v != "-") {
+    if (v.length() > 64) return "must be 1 to 64 characters";
+    for (size_t i = 0; i < v.length(); ++i) {
+      const char c = v[i];
+      if (!isalnum((unsigned char)c) && c != '_' && c != '-') return "use letters, digits, _ and -";
+    }
   }
   return nullptr;
 }
@@ -136,6 +148,8 @@ void runProvision() {
       }
       const char* err = validateField(f, value);
       if (err == nullptr) {
+        // A lone "-" skips the topic, which turns phone push off.
+        if (f.kind == FieldKind::Topic && value == "-") value = "";
         c.*(f.dest) = value;
         break;
       }
@@ -160,6 +174,7 @@ void printStatus(uint32_t bootCount) {
   Serial.printf("api_key: %s\n", c.apiKey.length() > 0 ? "set" : "missing");
   Serial.printf("dev_email: %s\n", c.devEmail.length() ? c.devEmail.c_str() : "(missing)");
   Serial.printf("dev_pass: %s\n", c.devPass.length() > 0 ? "set" : "missing");
+  Serial.printf("ntfy_topic: %s\n", c.ntfyTopic.length() > 0 ? "set" : "missing");
   Serial.printf("boot: %lu\n", (unsigned long)bootCount);
   Serial.printf("uptime_s: %lu\n", (unsigned long)(millis() / 1000));
   if (WiFi.status() == WL_CONNECTED) {
@@ -219,6 +234,7 @@ bool confirmWithButton1(const char* action) {
   Serial.println(confirmed ? "Confirmed." : "Not confirmed (no button press). Nothing changed.");
   eventLog("console", "%s %s", action, confirmed ? "confirmed" : "not confirmed");
   if (oled) iotDisplayLines(action, confirmed ? "Confirmed" : "Cancelled");
+  noteConfirmEnded();
   return confirmed;
 }
 

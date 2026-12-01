@@ -15,6 +15,7 @@
 #include "firebase_auth.h"
 #include "uplink.h"
 #include "wifi_mgr.h"
+#include "alerts.h"
 
 SensirionI2CScd4x scd4x;
 uint32_t seq = 0;
@@ -86,25 +87,140 @@ void showCo2Forecast() {
   iotDisplayLines(current, trend, estimate);
 }
 
-void checkButton2() {
-  static int lastReading = HIGH;
-  static int stableReading = HIGH;
-  static uint32_t lastChangeMs = 0;
+struct ButtonState {
+  int last = HIGH;
+  int stable = HIGH;
+  uint32_t changeMs = 0;
+};
 
-  const int reading = digitalRead(IoTPins::BUTTON_2);
+// True once per debounced press.
+bool buttonPressed(uint8_t pin, ButtonState& b) {
+  const int reading = digitalRead(pin);
   const uint32_t now = millis();
-  if (reading != lastReading) {
-    lastReading = reading;
-    lastChangeMs = now;
+  if (reading != b.last) {
+    b.last = reading;
+    b.changeMs = now;
+  }
+  if (reading != b.stable && now - b.changeMs >= BUTTON_DEBOUNCE_MS) {
+    b.stable = reading;
+    return reading == LOW;
+  }
+  return false;
+}
+
+// What the OLED shows between button screens: the newest reading and the alert state.
+bool liveHave = false;
+uint16_t liveCo2 = 0;
+int16_t liveTemp10 = 0;
+int16_t liveHum10 = 0;
+uint32_t liveGen = 0;  // bumps with every reading so the screen redraws
+
+bool overlayActive = false;  // a button screen is up and the live view waits
+uint32_t overlayUntilMs = 0;
+uint32_t button1QuietUntilMs = 0;
+constexpr uint32_t FORECAST_SHOW_MS = 10000;
+constexpr uint32_t CONFIRM_RESULT_SHOW_MS = 3000;
+constexpr uint32_t BUTTON1_QUIET_MS = 1000;
+
+void showOverlayFor(uint32_t ms) {
+  overlayActive = true;
+  overlayUntilMs = millis() + ms;
+}
+
+// Called when a confirm prompt ends: its Button 1 press is not a snooze, and the result stays up.
+void noteConfirmEnded() {
+  button1QuietUntilMs = millis() + BUTTON1_QUIET_MS;
+  showOverlayFor(CONFIRM_RESULT_SHOW_MS);
+}
+
+void checkButton2() {
+  static ButtonState b;
+  if (buttonPressed(IoTPins::BUTTON_2, b)) {
+    Serial.println("Button 2 pressed");
+    showCo2Forecast();
+    showOverlayFor(FORECAST_SHOW_MS);
+  }
+}
+
+void checkButton1() {
+  static ButtonState b;
+  if ((int32_t)(button1QuietUntilMs - millis()) > 0) {
+    b.last = b.stable = digitalRead(IoTPins::BUTTON_1);
+    return;
+  }
+  if (buttonPressed(IoTPins::BUTTON_1, b)) {
+    Serial.println("Button 1 pressed");
+    snoozePress();
+  }
+}
+
+void drawLive(const char* alertLine, const char* netLine) {
+  static const char* const STATUS_WORDS[] = {"GREEN", "YELLOW", "RED"};
+  auto& d = iotDisplay();
+  d.clearDisplay();
+  d.setTextColor(SSD1306_WHITE);
+  d.setTextSize(1);
+  if (!liveHave) {
+    d.setCursor(0, 0);
+    d.print("Waiting for CO2...");
+  } else {
+    d.setTextSize(2);
+    d.setCursor(0, 0);
+    d.print(liveCo2);
+    d.setTextSize(1);
+    d.print(" ppm");
+    d.setTextSize(2);
+    d.setCursor(0, 20);
+    d.print(STATUS_WORDS[alertStatus]);
+    d.setTextSize(1);
+    d.setCursor(0, 40);
+    d.printf("%d.%dC  %d.%d%%", liveTemp10 / 10, abs(liveTemp10 % 10), liveHum10 / 10,
+             abs(liveHum10 % 10));
+  }
+  d.setCursor(0, 48);
+  d.print(alertLine);
+  d.setCursor(0, 56);
+  d.print(netLine);
+  d.display();
+}
+
+// Redraws only when the reading or one of the two small status lines changed.
+void displayService() {
+  static uint32_t drawnGen = UINT32_MAX;
+  static char drawnAlert[24] = "";
+  static char drawnNet[24] = "";
+  if (overlayActive) {
+    if ((int32_t)(millis() - overlayUntilMs) < 0) return;
+    overlayActive = false;
+    drawnGen = UINT32_MAX;
   }
 
-  if (reading != stableReading && now - lastChangeMs >= BUTTON_DEBOUNCE_MS) {
-    stableReading = reading;
-    if (stableReading == LOW) {
-      Serial.println("Button 2 pressed");
-      showCo2Forecast();
-    }
+  char alertLine[24] = "";
+  if (alertSnoozed()) {
+    snprintf(alertLine, sizeof(alertLine), "SNOOZED %lum%s", (unsigned long)snoozeMinutesLeft(),
+             pushAlertSent ? " PUSH SENT" : "");
+  } else if (alertActive()) {
+    snprintf(alertLine, sizeof(alertLine), "BUZZ%s", pushAlertSent ? " PUSH SENT" : "");
+  } else if (pushAlertSent) {
+    snprintf(alertLine, sizeof(alertLine), "PUSH SENT");
   }
+  char netLine[24];
+  if (readingCount > 0) {
+    snprintf(netLine, sizeof(netLine), "%s buf %u", wifiIsUp() ? "WiFi up" : "WiFi DOWN",
+             (unsigned)readingCount);
+  } else {
+    snprintf(netLine, sizeof(netLine), "%s", wifiIsUp() ? "WiFi up" : "WiFi DOWN");
+  }
+
+  if (drawnGen == liveGen && strcmp(drawnAlert, alertLine) == 0 &&
+      strcmp(drawnNet, netLine) == 0) {
+    return;
+  }
+  if (!iotEnsureDisplay()) return;
+  drawLive(alertLine, netLine);
+  drawnGen = liveGen;
+  snprintf(drawnAlert, sizeof(drawnAlert), "%s", alertLine);
+  snprintf(drawnNet, sizeof(drawnNet), "%s", netLine);
 }
 
 // Sign-in failures retry at most this often; sampling continues meanwhile.
@@ -165,7 +281,8 @@ void addTime(BodyWriter& w, int64_t devTs) {
   }
 }
 
-void addReading(BodyWriter& w, const Reading& r, bool backfill, const Health* h) {
+void addReading(BodyWriter& w, const Reading& r, bool backfill, const Health* h,
+                const char* alert = nullptr) {
   static const char* const STATUS_NAMES[] = {"GREEN", "YELLOW", "RED"};
   w.add("{\"device_id\":\"group12-esp32-01\",\"boot\":%lu,\"seq\":%lu,\"co2_ppm\":%u,\"temp_c\":",
         (unsigned long)bootCount, (unsigned long)r.seq, r.co2);
@@ -176,6 +293,7 @@ void addReading(BodyWriter& w, const Reading& r, bool backfill, const Health* h)
         STATUS_NAMES[r.status], (unsigned long)r.uptimeS);
   if (r.rssi != RSSI_UNKNOWN) w.add(",\"wifi_rssi\":%d", r.rssi);
   addTime(w, r.devTs);
+  if (alert) w.add(",\"alert\":\"%s\"", alert);
   if (h) {
     w.add(",\"heap_free\":%lu,\"heap_min\":%lu", (unsigned long)h->heapFree,
           (unsigned long)h->heapMin);
@@ -212,12 +330,13 @@ size_t buildBody(bool withReadings, const Health& health, BodyStats& stats) {
   bool first = true;
   char key[24];
   if (withReadings && readingCount > 0) {
+    const char* alertNow = alertName();
     const Reading& newest = readingAt(readingCount - 1);
     formatKey(key, sizeof(key), newest.seq);
     w.add("\"latest\":");
-    addReading(w, newest, false, &health);
+    addReading(w, newest, false, &health, alertNow);
     w.add(",\"history/%s\":", key);
-    addReading(w, newest, false, &health);
+    addReading(w, newest, false, &health, alertNow);
     first = false;
     const size_t older = readingCount - 1;
     const size_t want = older < MAX_BACKFILL_PER_PATCH ? older : MAX_BACKFILL_PER_PATCH;
@@ -316,6 +435,13 @@ void storeAndUpload(uint16_t co2, float tempC, float humPct) {
 
   Health health{ESP.getFreeHeap(), ESP.getMinFreeHeap(), txSeen, lastTxMs};
   readingPush(r);
+  liveHave = true;
+  liveCo2 = r.co2;
+  liveTemp10 = r.temp10;
+  liveHum10 = r.hum10;
+  ++liveGen;
+  alertOnReading(r.status, r.co2);
+  buzzerHush();
   tryUpload(health);
 }
 
@@ -362,6 +488,7 @@ void setup() {
   wdtBegin();
   pinMode(IoTPins::BUTTON_1, INPUT_PULLUP);
   pinMode(IoTPins::BUTTON_2, INPUT_PULLUP);
+  alertBegin();
   delay(500);
 
   // Default ESP32 I2C pins: SDA = 21, SCL = 22
@@ -403,6 +530,7 @@ void setup() {
 void loop() {
   wdtFeed();
   consolePoll();
+  checkButton1();
   checkButton2();
   if (wifiService()) uplinkClient.stop();
 
@@ -434,6 +562,9 @@ void loop() {
     }
   }
 
+  displayService();
+  pushService();
+  buzzerService();
   authService();
   reportDrops();
   delay(5);

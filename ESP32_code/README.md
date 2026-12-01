@@ -11,18 +11,18 @@ to Firebase Realtime Database over verified TLS.
    it instead of starting).
 4. Press **Button 1** on the device within 10 s to confirm.
 5. Answer the prompts (secrets are not echoed): `wifi_ssid`, `wifi_pass`, `fb_host`
-   (`https://...`, no trailing slash), `api_key` (the Firebase web API key), `dev_email` and
-   `dev_pass` (the device user, see Firebase setup). The board prints `Saved. Rebooting.` and
-   restarts.
+   (`https://...`, no trailing slash), `api_key` (the Firebase web API key), `dev_email`,
+   `dev_pass` (the device user, see Firebase setup) and `ntfy_topic` (see Alerts; type `-` for
+   none). The board prints `Saved. Rebooting.` and restarts.
 
 ## Serial commands
 
 | Command | Button 1 confirm | Effect |
 |---|---|---|
-| `STATUS` | no | ssid, host, password/api_key/dev_pass set or missing, dev_email, boot count, uptime, Wi-Fi, CA mode, free heap |
+| `STATUS` | no | ssid, host, password/api_key/dev_pass/ntfy_topic set or missing, dev_email, boot count, uptime, Wi-Fi, CA mode, free heap |
 | `FORGET` | yes | erase the stored credentials and reboot (the boot counter is kept) |
 | `PROVISION` | yes | re-enter the credentials |
-| `CA WRONG` | yes | use a root that cannot verify Google (TLS demo); uploads fail |
+| `CA WRONG` | yes | use a root that cannot verify Google or ntfy (TLS demo); uploads and pushes fail |
 | `CA GOOD` | no | back to the real root |
 
 `STATUS` also shows heap_min, time sync and local time, buffered readings, queued events and
@@ -30,6 +30,18 @@ the last upload duration.
 
 Commands that can stop data collection need a Button 1 press at the device within 10 s, so
 software on a computer attached over USB cannot trigger them on its own.
+
+## Alerts
+
+The LEDs show the newest reading: green below 800 ppm, yellow from 800, red above 1200. The OLED
+shows the live reading, Wi-Fi state, buffered count and alert state; Button 2 shows the time-to-red
+forecast for 10 s. After 3 red readings in a row (about 15 s) the buzzer beeps every 10 s until
+CO2 leaves red; Button 1 snoozes it for 10 min (cleared when CO2 leaves red).
+
+Phone push: install the ntfy app, subscribe to the topic you gave `PROVISION` as `ntfy_topic`, and
+keep that topic private, because anyone who knows it can read or send to it. The device sends one
+push when an alert starts (at most every 15 min) and one all-clear when CO2 has stayed out of red
+for 3 readings. Live readings in Firebase carry `alert`: `none`, `pending`, `active` or `snoozed`.
 
 ## Firebase setup
 
