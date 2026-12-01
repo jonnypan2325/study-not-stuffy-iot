@@ -14,7 +14,7 @@
 #include "wifi_mgr.h"
 
 constexpr uint8_t ALERT_RED_READINGS = 3;  // about 15 s of RED
-constexpr uint32_t SNOOZE_MIN = 10;
+constexpr uint32_t SNOOZE_MIN = 5;
 constexpr uint32_t PUSH_COOLDOWN_MIN = 15;
 constexpr uint32_t PUSH_RETRY_MS = 30000;
 constexpr uint32_t BUZZ_PERIOD_MS = 5000;

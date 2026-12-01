@@ -36,7 +36,7 @@ software on a computer attached over USB cannot trigger them on its own.
 The LEDs show the newest reading: green below 800 ppm, yellow from 800, red above 1200. The OLED
 shows the live reading, Wi-Fi state, buffered count and alert state; Button 2 shows the time-to-red
 forecast for 10 s. After 3 red readings in a row (about 15 s) the buzzer beeps every 10 s until
-CO2 leaves red; Button 1 snoozes it for 10 min (cleared when CO2 leaves red).
+CO2 leaves red; Button 1 snoozes it for 5 min (cleared when CO2 leaves red).
 
 Phone push: install the ntfy app, subscribe to the topic you gave `PROVISION` as `ntfy_topic`, and
 keep that topic private, because anyone who knows it can read or send to it. The device sends one

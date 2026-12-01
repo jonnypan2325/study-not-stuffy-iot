@@ -33,8 +33,14 @@ uint32_t lastMeasurementCheckMs = 0;
 // Set by the serial command "CA WRONG" to prove the device rejects an untrusted chain.
 bool useWrongCa = false;
 
-constexpr uint16_t FIRST_RED_PPM = 1201;
-constexpr size_t SAMPLE_COUNT = 13;  // One minute at the normal sampling interval.
+constexpr uint16_t RED_ABOVE_PPM = 1200;
+constexpr uint16_t YELLOW_FROM_PPM = 800;
+constexpr uint16_t FIRST_RED_PPM = RED_ABOVE_PPM + 1;
+constexpr size_t SAMPLE_COUNT = 37;          // 3 min at the normal sampling interval
+constexpr size_t MIN_FORECAST_SAMPLES = 25;  // forecast once 2 min of data exist
+constexpr float FLAT_RATE_PPM_MIN = 2.0f;    // about the slope's noise; below this, call it flat
+constexpr float MAX_FORECAST_MIN = 120.0f;
+constexpr float OUTDOOR_PPM = 420.0f;  // fresh air the room decays toward (measured 2026-11-30)
 struct Co2Sample {
   uint32_t timeMs;
   uint16_t ppm;
@@ -49,6 +55,47 @@ void recordCo2(uint16_t ppm) {
   if (samplesUsed < SAMPLE_COUNT) ++samplesUsed;
 }
 
+const Co2Sample& sampleFromOldest(size_t i) {
+  return samples[(nextSample + SAMPLE_COUNT - samplesUsed + i) % SAMPLE_COUNT];
+}
+
+// Least-squares slope of the stored samples in ppm per minute. Fitting every sample instead of
+// subtracting two of them makes the rate about 8 times less sensitive to sensor noise.
+bool co2SlopePerMin(float& slope) {
+  if (samplesUsed < 3) return false;
+  const uint32_t t0 = sampleFromOldest(0).timeMs;
+  double tMean = 0, yMean = 0;
+  for (size_t i = 0; i < samplesUsed; ++i) {
+    tMean += (double)(sampleFromOldest(i).timeMs - t0);
+    yMean += sampleFromOldest(i).ppm;
+  }
+  tMean /= samplesUsed;
+  yMean /= samplesUsed;
+  double sxy = 0, sxx = 0;
+  for (size_t i = 0; i < samplesUsed; ++i) {
+    const double dt = (double)(sampleFromOldest(i).timeMs - t0) - tMean;
+    sxy += dt * (sampleFromOldest(i).ppm - yMean);
+    sxx += dt * dt;
+  }
+  if (sxx <= 0) return false;
+  slope = (float)(sxy / sxx * 60000.0);
+  return true;
+}
+
+// Falling CO2 decays exponentially toward outdoor air, so a straight line would promise the
+// target too early. Minutes to fall from c to target at the current (negative) rate, or -1.
+float minutesToFallTo(float c, float rate, float target) {
+  if (rate >= 0 || c <= target || target <= OUTDOOR_PPM || c <= OUTDOOR_PPM) return -1;
+  const float tau = (c - OUTDOOR_PPM) / -rate;
+  return tau * logf((c - OUTDOOR_PPM) / (target - OUTDOOR_PPM));
+}
+
+String minutesText(const char* label, float minutes) {
+  if (minutes < 1) return String(label) + " <1 min";
+  if (minutes > MAX_FORECAST_MIN) return String(label) + " >2 h";
+  return String(label) + " ~" + String(minutes, 0) + " min";
+}
+
 void showCo2Forecast() {
   if (!iotEnsureDisplay()) return;
 
@@ -57,7 +104,7 @@ void showCo2Forecast() {
     return;
   }
 
-  const Co2Sample& latest = samples[(nextSample + SAMPLE_COUNT - 1) % SAMPLE_COUNT];
+  const Co2Sample& latest = sampleFromOldest(samplesUsed - 1);
   const String current = String("CO2: ") + latest.ppm + " ppm";
   if (millis() - latest.timeMs > 15000) {
     iotDisplayLines(current, "Reading is stale");
@@ -65,25 +112,30 @@ void showCo2Forecast() {
   }
 
   const bool alreadyRed = latest.ppm >= FIRST_RED_PPM;
-  // Once the buffer is full, nextSample points to the oldest reading.
-  const Co2Sample& oldest = samples[nextSample];
-  const uint32_t elapsedMs = latest.timeMs - oldest.timeMs;
-  if (samplesUsed < SAMPLE_COUNT || elapsedMs == 0 || elapsedMs > 90000) {
+  const uint32_t elapsedMs = latest.timeMs - sampleFromOldest(0).timeMs;
+  float rate = 0;
+  // A long gap between samples (e.g. a stall) would distort the fit, so wait for fresh data.
+  if (samplesUsed < MIN_FORECAST_SAMPLES || elapsedMs > (SAMPLE_COUNT + 6) * 5000UL ||
+      !co2SlopePerMin(rate)) {
     iotDisplayLines(current, "Collecting trend...", alreadyRed ? "Already RED" : "");
     return;
   }
 
-  const float rate = (int(latest.ppm) - int(oldest.ppm)) * 60000.0f / elapsedMs;
   const String trend = String("Rate: ") + (rate > 0 ? "+" : "") + String(rate, 1) + " ppm/min";
+  if (rate <= -FLAT_RATE_PPM_MIN && latest.ppm >= YELLOW_FROM_PPM) {
+    const String green = minutesText("GREEN in", minutesToFallTo(latest.ppm, rate, YELLOW_FROM_PPM - 1));
+    const String belowRed =
+        alreadyRed ? minutesText("Below RED", minutesToFallTo(latest.ppm, rate, RED_ABOVE_PPM)) : "";
+    iotDisplayLines(current, trend, alreadyRed ? belowRed : green, alreadyRed ? green : "");
+    return;
+  }
   String estimate;
   if (alreadyRed) {
     estimate = "Already RED";
-  } else if (rate <= 0) {
-    estimate = "CO2 flat or falling";
+  } else if (rate < FLAT_RATE_PPM_MIN) {
+    estimate = rate <= -FLAT_RATE_PPM_MIN ? "CO2 falling" : "CO2 steady";
   } else {
-    const float minutes = (FIRST_RED_PPM - latest.ppm) / rate;
-    estimate = minutes < 1 ? String("RED in <1 min")
-                           : String("RED in ~") + String(minutes, 0) + " min";
+    estimate = minutesText("RED in", (FIRST_RED_PPM - latest.ppm) / rate);
   }
   iotDisplayLines(current, trend, estimate);
 }
@@ -479,7 +531,7 @@ void storeAndUpload(uint16_t co2, float tempC, float humPct) {
   r.temp10 = (int16_t)lroundf(tempC * 10.0f);
   r.hum10 = (int16_t)lroundf(humPct * 10.0f);
   r.rssi = wifiIsUp() ? (int8_t)constrain(WiFi.RSSI(), -126, 0) : RSSI_UNKNOWN;
-  r.status = co2 > 1200 ? STATUS_RED : (co2 >= 800 ? STATUS_YELLOW : STATUS_GREEN);
+  r.status = co2 > RED_ABOVE_PPM ? STATUS_RED : (co2 >= YELLOW_FROM_PPM ? STATUS_YELLOW : STATUS_GREEN);
 
   Health health{ESP.getFreeHeap(), ESP.getMinFreeHeap(), txSeen, lastTxMs};
   readingPush(r);
