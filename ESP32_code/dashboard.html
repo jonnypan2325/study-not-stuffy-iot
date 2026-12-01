@@ -2,102 +2,1091 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Study Not Stuffy — Live CO2 Dashboard</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
     body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 2rem; }
     .container { max-width: 850px; margin: auto; }
     .card { background: #1e293b; border-radius: 12px; padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
-    .hero { display: flex; justify-content: space-between; align-items: center; }
+    .card h2 { font-size: 0.9rem; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 0.9rem; }
+    .hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+    .hero-right { display: flex; flex-direction: column; align-items: flex-end; gap: 0.6rem; text-align: right; }
     .ppm { font-size: 4rem; font-weight: 800; margin: 0; }
     .badge { padding: 0.5rem 1rem; border-radius: 999px; font-weight: 700; font-size: 1.1rem; }
     .GREEN { background: #166534; color: #bbf7d0; }
     .YELLOW { background: #854d0e; color: #fef08a; }
     .RED { background: #991b1b; color: #fecaca; }
+    .NA { background: #334155; color: #cbd5e1; }
     .meta { color: #94a3b8; font-size: 0.95rem; margin-top: 0.5rem; }
+    .vbadge { padding: 0.3rem 0.75rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; max-width: 260px; }
+    .vb-ok { background: #14532d; color: #bbf7d0; }
+    .vb-bad { background: #991b1b; color: #fecaca; }
+    .vb-warn { background: #854d0e; color: #fef08a; }
+    .vb-neutral { background: #334155; color: #cbd5e1; }
+    .banner { border-radius: 12px; padding: 0.9rem 1.5rem; margin-bottom: 1.5rem; font-weight: 700; }
+    .banner.active { background: #991b1b; color: #fecaca; }
+    .banner.snoozed { background: #334155; color: #e2e8f0; }
+    .banner.pending { background: #854d0e; color: #fef08a; }
+    .banner.stale { background: #7c2d12; color: #fed7aa; }
+    .hidden { display: none; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+    .grid .card { margin-bottom: 0; }
+    dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 1rem; font-size: 0.95rem; }
+    dt { color: #94a3b8; }
+    dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+    .events { list-style: none; margin: 0; padding: 0; font-size: 0.88rem; }
+    .events li { padding: 0.35rem 0; border-bottom: 1px solid #334155; word-break: break-word; }
+    .events li:last-child { border-bottom: none; }
+    .ev-time { color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .ev-type { font-weight: 700; margin: 0 0.4rem; }
+    .ev-warn { color: #fbbf24; }
+    .ev-bad { color: #f87171; }
+    .small { font-size: 0.88rem; color: #94a3b8; margin-top: 0.5rem; }
+    .lines div { margin-bottom: 0.4rem; font-size: 0.95rem; }
+    .flag { color: #f87171; }
+    .tabs { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
+    .tab { background: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 999px; padding: 0.45rem 1.2rem; font: inherit; font-weight: 600; cursor: pointer; }
+    .tab.on { background: #38bdf8; color: #0f172a; border-color: #38bdf8; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem; margin-bottom: 1.5rem; color: #94a3b8; font-size: 0.9rem; }
+    .bar select { background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; padding: 0.35rem 0.6rem; font: inherit; }
+    .tbl-wrap { overflow-x: auto; }
+    table.data { border-collapse: collapse; width: 100%; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+    table.data th { text-align: right; color: #94a3b8; font-weight: 600; padding: 0.4rem 0.6rem; border-bottom: 1px solid #334155; white-space: nowrap; }
+    table.data td { text-align: right; padding: 0.35rem 0.6rem; border-bottom: 1px solid #334155; white-space: nowrap; }
+    table.data th:first-child, table.data td:first-child, table.data td.txt, table.data th.txt { text-align: left; }
+    table.data td.txt { white-space: normal; min-width: 12rem; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }
+    .tile { background: #0f172a; border-radius: 10px; padding: 0.7rem 0.9rem; }
+    .tile .k { color: #94a3b8; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .tile .v { font-size: 1.15rem; font-weight: 700; margin-top: 0.2rem; font-variant-numeric: tabular-nums; word-break: break-word; }
+    .tile .v.bad { color: #f87171; }
+    .fc-rate { font-size: 1.6rem; font-weight: 800; }
+    .fc-lines div { font-size: 1.05rem; margin-top: 0.3rem; }
+    .gap-bad { color: #f87171; font-weight: 700; }
+    @media (max-width: 700px) {
+      body { padding: 1rem; }
+      .grid { grid-template-columns: 1fr; }
+      .ppm { font-size: 3rem; }
+      .hero { flex-direction: column; }
+      .hero-right { align-items: flex-start; text-align: left; }
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <h1>Study Not Stuffy — Group 12</h1>
 
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-tab="live">Live</button>
+      <button class="tab" data-tab="day">Day</button>
+      <button class="tab" data-tab="week">Week</button>
+    </div>
+
+    <div id="view-live">
+    <div id="alertBanner" class="banner hidden"></div>
+    <div id="staleBanner" class="banner stale hidden"></div>
+
     <div class="card hero">
       <div>
         <div style="color:#94a3b8; font-size:0.9rem;">LIVE ROOM CO₂ LEVEL</div>
         <p class="ppm"><span id="co2Val">--</span> <span style="font-size:1.5rem;">ppm</span></p>
         <div class="meta" id="metaInfo">Waiting for sensor data...</div>
+        <div class="meta" id="metaTime"></div>
+        <div class="meta" id="metaDelay"></div>
       </div>
-      <div id="statusBadge" class="badge GREEN">CONNECTING</div>
+      <div class="hero-right">
+        <div id="statusBadge" class="badge NA">CONNECTING</div>
+        <div id="verifyBadge" class="vbadge vb-neutral">Checking signature...</div>
+      </div>
     </div>
 
     <div class="card">
       <canvas id="co2Chart" height="120"></canvas>
+      <div class="small">Last 15 minutes by measured time. Line breaks mark a gap (over 15 s or a missing seq). Orange points were backfilled after an outage; red crosses failed a check; grey points are unsigned.</div>
+    </div>
+
+    <div class="card">
+      <h2>CO2 forecast</h2>
+      <div class="fc-rate" id="fcRate">--</div>
+      <div class="fc-lines" id="fcLines"></div>
+      <div class="small" id="fcNote">Assumes the current trend continues. Same rules as the board's Button 2 screen.</div>
+    </div>
+
+    <div class="card">
+      <h2>Run summary</h2>
+      <div class="lines">
+        <div class="tiles" id="runTiles"></div>
+        <div class="small" id="runCaption">No readings loaded yet.</div>
+        <div id="orderCheck"></div>
+        <div id="keyLine"></div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Device health</h2>
+        <dl id="health"></dl>
+      </div>
+      <div class="card">
+        <h2>Recent events</h2>
+        <ul class="events" id="events"><li>Loading...</li></ul>
+      </div>
+    </div>
+    </div>
+
+    <div id="view-day" class="hidden">
+      <div class="bar">
+        <label>Day <select id="daySel"></select></label>
+        <span class="genline"></span>
+      </div>
+      <div class="banner stale hidden hint"></div>
+      <div class="card">
+        <h2>Hourly CO2 (mean, with min-max band)</h2>
+        <canvas id="dayCo2" height="120"></canvas>
+      </div>
+      <div class="card">
+        <h2>Time in each level per hour</h2>
+        <canvas id="dayMix" height="110"></canvas>
+      </div>
+      <div class="card">
+        <h2>By hour</h2>
+        <div class="tbl-wrap"><table class="data" id="dayTable"></table></div>
+        <div class="small">Expected counts every 5 s reading from seq 1 to the highest seq of each boot, so a lost reading shows as missing. Backfilled readings were delivered late and are counted in the hour they were measured.</div>
+      </div>
+    </div>
+
+    <div id="view-week" class="hidden">
+      <div class="bar"><span class="genline"></span></div>
+      <div class="banner stale hidden hint"></div>
+      <div class="card">
+        <h2>72 h run</h2>
+        <dl id="runBlock"></dl>
+        <ul class="events" id="runBoots"></ul>
+      </div>
+      <div class="card">
+        <h2>Daily CO2 (mean and peak)</h2>
+        <canvas id="weekCo2" height="120"></canvas>
+      </div>
+      <div class="card">
+        <h2>Time in each level per day</h2>
+        <canvas id="weekMix" height="110"></canvas>
+      </div>
+      <div class="card">
+        <h2>By day (last 7 days with data)</h2>
+        <div class="tbl-wrap"><table class="data" id="weekTable"></table></div>
+        <div class="small">Days include test boots from before the run started. The run card above counts only the run's boots.</div>
+      </div>
     </div>
   </div>
 
   <script>
-    // PASTE YOUR FIREBASE DATABASE URL HERE (no trailing slash):
     const FIREBASE_HOST = "https://study-not-stuffy-default-rtdb.firebaseio.com";
+    const BASE = FIREBASE_HOST + "/devices/group12";
 
-    const ctx = document.getElementById("co2Chart").getContext("2d");
-    const co2Chart = new Chart(ctx, {
-      type: "line",
-      data: {
-        labels: [],
-        datasets: [{
-          label: "CO₂ Concentration (ppm)",
-          data: [],
-          borderColor: "#38bdf8",
-          backgroundColor: "rgba(56, 189, 248, 0.15)",
-          borderWidth: 2,
-          tension: 0.25,
-          fill: true
-        }]
-      },
-      options: {
-        responsive: true,
-        scales: {
-          x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
-          y: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" }, suggestedMin: 400 }
-        },
-        plugins: { legend: { labels: { color: "#f8fafc" } } }
+    /* core:begin (pure logic, also loaded by tools/dashboard_verify_test.mjs) */
+    const KEY_RE = /^b(\d{4})-s(\d{6})$/;
+    const WINDOW_MS = 15 * 60 * 1000;
+    const GAP_MS = 15 * 1000;
+
+    function hexToBytes(h) {
+      if (typeof h !== "string" || h.length % 2 || !/^[0-9a-fA-F]*$/.test(h)) throw new Error("bad hex");
+      const b = new Uint8Array(h.length / 2);
+      for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+      return b;
+    }
+    function bytesToHex(buf) {
+      return Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, "0")).join("");
+    }
+
+    // Same rules as tools/verify_signatures.py canonical(): one-decimal temp/humidity, dev_ts 0 when absent.
+    function canonical(e) {
+      for (const f of ["device_id", "boot", "seq", "co2_ppm", "temp_c", "humidity_pct", "status"]) {
+        if (e[f] === undefined || e[f] === null) throw new Error("missing " + f);
       }
-    });
+      if (typeof e.temp_c !== "number" || typeof e.humidity_pct !== "number") throw new Error("bad number");
+      const ts = e.dev_ts === undefined ? 0 : e.dev_ts;
+      return [e.device_id, e.boot, e.seq, e.co2_ppm, e.temp_c.toFixed(1), e.humidity_pct.toFixed(1), e.status, ts]
+        .map(String).join("|");
+    }
 
-    async function fetchData() {
+    async function makeKeyInfo(pk) {
+      const info = { hex: pk.pubkey, reportedFp: pk.pubkey_fp || "", fp: "", match: false, pub: null };
       try {
-        const latestRes = await fetch(`${FIREBASE_HOST}/devices/group12/latest.json`);
-        const latest = await latestRes.json();
-
-        if (latest) {
-          document.getElementById("co2Val").textContent = latest.co2_ppm;
-          const badge = document.getElementById("statusBadge");
-          badge.textContent = latest.status;
-          badge.className = `badge ${latest.status}`;
-
-          const timeStr = latest.server_ts ? new Date(latest.server_ts).toLocaleTimeString() : "just now";
-          document.getElementById("metaInfo").textContent =
-            `Temp: ${latest.temp_c}°C | Humidity: ${latest.humidity_pct}% | Seq #${latest.seq} | Last update: ${timeStr}`;
-        }
-
-        const histRes = await fetch(`${FIREBASE_HOST}/devices/group12/history.json?orderBy="$key"&limitToLast=30`);
-        const hist = await histRes.json();
-
-        if (hist) {
-          const entries = Object.values(hist);
-          co2Chart.data.labels = entries.map(e =>
-            e.server_ts ? new Date(e.server_ts).toLocaleTimeString() : `#${e.seq}`
-          );
-          co2Chart.data.datasets[0].data = entries.map(e => e.co2_ppm);
-          co2Chart.update("none");
-        }
+        const xy = hexToBytes(pk.pubkey);
+        if (xy.length !== 64) throw new Error("bad key length");
+        const raw = new Uint8Array(65);
+        raw[0] = 4;
+        raw.set(xy, 1);
+        info.fp = bytesToHex(await crypto.subtle.digest("SHA-256", xy)).slice(0, 16);
+        info.match = info.fp === String(info.reportedFp).toLowerCase();
+        info.pub = await crypto.subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
       } catch (err) {
-        console.error("Fetch error:", err);
+        info.pub = null;
+      }
+      return info;
+    }
+
+    function hasSig(e) {
+      return !!e && typeof e.msg === "string" && typeof e.sig === "string";
+    }
+
+    // Returns verified | tampered | invalid | unsigned | sigerr.
+    async function checkEntry(pub, e) {
+      if (!e || typeof e !== "object" || !hasSig(e)) return e && e.sig_err ? "sigerr" : "unsigned";
+      let want;
+      try { want = canonical(e); } catch (err) { return "tampered"; }
+      if (e.msg !== want) return "tampered";
+      try {
+        const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub,
+          hexToBytes(e.sig), new TextEncoder().encode(e.msg));
+        return ok ? "verified" : "invalid";
+      } catch (err) {
+        return "invalid";
       }
     }
 
-    fetchData();
-    setInterval(fetchData, 3000);
+    function measuredAt(e) {
+      if (typeof e.dev_ts === "number" && e.dev_ts > 0) return e.dev_ts;
+      return typeof e.server_ts === "number" ? e.server_ts : null;
+    }
+
+    // items: [{key, e}]. Returns Map key -> list of problem strings.
+    function orderingFlags(items) {
+      const flags = new Map();
+      const add = (k, s) => { if (!flags.has(k)) flags.set(k, []); flags.get(k).push(s); };
+      const byMsg = new Map();
+      const byBoot = new Map();
+      for (const { key, e } of items) {
+        const m = KEY_RE.exec(key);
+        if (m) {
+          if (Number(m[1]) !== e.boot || Number(m[2]) !== e.seq) add(key, "key does not match boot/seq");
+        } else if (typeof e.msg === "string") {
+          add(key, "signed entry under a non-sequence key");
+        }
+        if (typeof e.msg === "string") {
+          if (!byMsg.has(e.msg)) byMsg.set(e.msg, []);
+          byMsg.get(e.msg).push(key);
+        }
+        if (typeof e.boot === "number" && typeof e.seq === "number" && typeof e.dev_ts === "number" && e.dev_ts > 0) {
+          if (!byBoot.has(e.boot)) byBoot.set(e.boot, []);
+          byBoot.get(e.boot).push({ key, seq: e.seq, t: e.dev_ts });
+        }
+      }
+      for (const keys of byMsg.values()) {
+        if (keys.length > 1) for (const k of keys) add(k, "duplicate msg (" + keys.filter(x => x !== k).join(", ") + ")");
+      }
+      for (const rows of byBoot.values()) {
+        rows.sort((a, b) => a.t - b.t);
+        for (let i = 1; i < rows.length; i++) {
+          if (rows[i].seq < rows[i - 1].seq) add(rows[i].key, "seq goes backwards (after seq " + rows[i - 1].seq + ")");
+        }
+      }
+      return flags;
+    }
+
+    function isBreak(prev, cur) {
+      if (cur.t - prev.t > GAP_MS) return true;
+      if (prev.e.boot !== cur.e.boot) return true;
+      return typeof prev.e.seq === "number" && typeof cur.e.seq === "number" && cur.e.seq - prev.e.seq !== 1;
+    }
+
+    // Points for the last WINDOW_MS before the newest measurement, with a null point wherever the line must break.
+    function buildSeries(items, flags, stateOf) {
+      const rows = items.map(({ key, e }) => ({ key, e, t: measuredAt(e) }))
+        .filter(r => r.t !== null && typeof r.e.co2_ppm === "number");
+      rows.sort((a, b) => a.t - b.t || (a.e.seq || 0) - (b.e.seq || 0));
+      const points = [];
+      if (!rows.length) return { points, min: undefined, max: undefined };
+      const max = rows[rows.length - 1].t;
+      const kept = rows.filter(r => r.t >= max - WINDOW_MS);
+      let prev = null;
+      for (const r of kept) {
+        if (prev && isBreak(prev, r)) points.push({ x: (prev.t + r.t) / 2, y: null });
+        points.push({
+          x: r.t, y: r.e.co2_ppm, key: r.key, seq: r.e.seq, bf: r.e.backfill === true,
+          state: stateOf(r.key, r.e), flags: flags.get(r.key) || []
+        });
+        prev = r;
+      }
+      return { points, min: max - WINDOW_MS, max };
+    }
+
+    // Counts for the boot of the newest reading, from whatever history was fetched.
+    function summarize(items, latest, stateOf) {
+      const boot = latest && typeof latest.boot === "number" ? latest.boot
+        : Math.max(-1, ...items.map(i => typeof i.e.boot === "number" ? i.e.boot : -1));
+      const mine = items.filter(i => i.e.boot === boot && typeof i.e.seq === "number");
+      if (!mine.length) return null;
+      const seqs = mine.map(i => i.e.seq);
+      const minSeq = Math.min(...seqs);
+      let maxSeq = Math.max(...seqs);
+      if (latest && latest.boot === boot && typeof latest.seq === "number") maxSeq = Math.max(maxSeq, latest.seq);
+      const expected = maxSeq - minSeq + 1;
+      const states = mine.map(i => stateOf(i.key, i.e));
+      const count = s => states.filter(x => x === s).length;
+      return {
+        boot, minSeq, maxSeq, expected, received: mine.length, missing: expected - mine.length,
+        backfilled: mine.filter(i => i.e.backfill === true).length,
+        verified: count("verified"), tampered: count("tampered"), invalid: count("invalid"),
+        pending: count("pending"), signed: states.filter(s => s !== "unsigned" && s !== "sigerr").length
+      };
+    }
+
+    function rssiWord(r) {
+      if (typeof r !== "number") return "";
+      if (r >= -50) return "excellent";
+      if (r >= -67) return "good";
+      if (r >= -75) return "fair";
+      return "weak";
+    }
+
+    function fmtDuration(ms) {
+      if (ms < 1000) return Math.round(ms) + " ms";
+      if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+      const s = Math.round(ms / 1000);
+      if (s < 3600) return Math.floor(s / 60) + " min " + (s % 60) + " s";
+      return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
+    }
+    /* core:end */
+
+    /* forecast:begin (pure logic, mirrors showCo2Forecast in src/main.cpp; tested by tools/dashboard_forecast_test.mjs) */
+    const FC = { window: 37, minSamples: 25, maxSpanMs: 43 * 5000, flat: 2, maxMin: 120, outdoor: 420, yellow: 800, red: 1200 };
+
+    // Least-squares slope in ppm per minute over samples [{t, ppm}], or null.
+    function slopePerMin(samples) {
+      const n = samples.length;
+      if (n < 3) return null;
+      const t0 = samples[0].t;
+      let tMean = 0, yMean = 0;
+      for (const s of samples) { tMean += s.t - t0; yMean += s.ppm; }
+      tMean /= n; yMean /= n;
+      let sxy = 0, sxx = 0;
+      for (const s of samples) {
+        const dt = s.t - t0 - tMean;
+        sxy += dt * (s.ppm - yMean);
+        sxx += dt * dt;
+      }
+      return sxx > 0 ? sxy / sxx * 60000 : null;
+    }
+
+    // Minutes to fall from c to target at a negative rate, decaying toward outdoor air; -1 if not applicable.
+    function minutesToFallTo(c, rate, target) {
+      if (rate >= 0 || c <= target || target <= FC.outdoor || c <= FC.outdoor) return -1;
+      const tau = (c - FC.outdoor) / -rate;
+      return tau * Math.log((c - FC.outdoor) / (target - FC.outdoor));
+    }
+
+    function minutesText(label, m) {
+      if (m < 1) return label + " <1 min";
+      if (m > FC.maxMin) return label + " >2 h";
+      return label + " ~" + Math.round(m) + " min";
+    }
+
+    // samples sorted by time. Returns {state: "none" | "collecting" | "ok", rate, lines}.
+    function forecast(all) {
+      if (!all.length) return { state: "none", rate: null, lines: [] };
+      const samples = all.slice(-FC.window);
+      const latest = samples[samples.length - 1];
+      const red = latest.ppm >= FC.red + 1;
+      const rate = samples.length >= FC.minSamples && latest.t - samples[0].t <= FC.maxSpanMs ? slopePerMin(samples) : null;
+      if (rate === null) return { state: "collecting", rate: null, lines: red ? ["Already RED"] : [] };
+      const lines = [];
+      if (rate <= -FC.flat && latest.ppm >= FC.yellow) {
+        if (red) lines.push(minutesText("Below RED in", minutesToFallTo(latest.ppm, rate, FC.red)));
+        lines.push(minutesText("GREEN in", minutesToFallTo(latest.ppm, rate, FC.yellow - 1)));
+      } else if (red) {
+        lines.push("Already RED");
+      } else if (rate < FC.flat) {
+        lines.push(rate <= -FC.flat ? "CO2 falling" : "CO2 steady");
+      } else {
+        if (latest.ppm < FC.yellow) lines.push(minutesText("YELLOW in", (FC.yellow - latest.ppm) / rate));
+        lines.push(minutesText("RED in", (FC.red + 1 - latest.ppm) / rate));
+      }
+      return { state: "ok", rate, lines };
+    }
+    /* forecast:end */
+
+    const VERIFY_TEXT = {
+      verified: ["vb-ok", fp => "Verified (device key " + fp + "...)"],
+      tampered: ["vb-bad", () => "TAMPERED: fields do not match signed text"],
+      invalid: ["vb-bad", () => "INVALID signature"],
+      unsigned: ["vb-neutral", () => "Unsigned (older firmware)"],
+      sigerr: ["vb-warn", () => "Signing error on device"],
+      pending: ["vb-neutral", () => "Checking signature..."],
+      nokey: ["vb-warn", () => "Public key unavailable"]
+    };
+    const POINT_COLOR = { verified: "#38bdf8", pending: "#38bdf8", unsigned: "#94a3b8", sigerr: "#94a3b8", nokey: "#94a3b8" };
+    const $ = id => document.getElementById(id);
+
+    const app = {
+      latest: null, lastLatestOk: 0, latestFailing: false, hist: [], events: [],
+      keyInfo: null, keyStatus: "loading"
+    };
+    const vcache = new Map();
+
+    function cacheKey(key, e) {
+      return [key, e.sig, e.msg, e.co2_ppm, e.temp_c, e.humidity_pct, e.status, e.dev_ts, e.boot, e.seq, e.device_id].join("~");
+    }
+    function stateOf(key, e) {
+      const c = vcache.get(cacheKey(key, e));
+      if (c) return c;
+      if (!hasSig(e)) return e && e.sig_err ? "sigerr" : "unsigned";
+      return app.keyStatus === "missing" ? "nokey" : "pending";
+    }
+    function shownEntries() {
+      const all = app.hist.slice();
+      if (app.latest) all.push({ key: "latest", e: app.latest });
+      return all;
+    }
+
+    let verifying = false;
+    async function verifyPending() {
+      if (verifying) return;
+      verifying = true;
+      try {
+        for (;;) {
+          const ki = app.keyInfo;
+          if (!ki || !ki.pub) break;
+          const todo = shownEntries().filter(({ key, e }) => hasSig(e) && !vcache.has(cacheKey(key, e)));
+          if (!todo.length) break;
+          let n = 0;
+          for (const { key, e } of todo) {
+            if (ki !== app.keyInfo) break;
+            vcache.set(cacheKey(key, e), await checkEntry(ki.pub, e));
+            if (++n % 25 === 0) { scheduleRender(); await new Promise(r => setTimeout(r, 0)); }
+          }
+        }
+      } finally {
+        verifying = false;
+        scheduleRender();
+      }
+    }
+
+    let renderTimer = null;
+    function scheduleRender() {
+      if (renderTimer) return;
+      renderTimer = setTimeout(() => { renderTimer = null; renderAll(); }, 150);
+    }
+
+    async function fetchJson(path, query) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      try {
+        const res = await fetch(BASE + path + (query ? "?" + query : ""), { cache: "no-store", signal: ctl.signal });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const Q = s => s.replace(/"/g, "%22").replace(/\$/g, "%24");
+
+    async function pollLatest() {
+      try {
+        const prevBoot = app.latest && app.latest.boot;
+        const latest = await fetchJson("/latest.json");
+        app.lastLatestOk = Date.now();
+        app.latestFailing = false;
+        if (latest && typeof latest === "object") {
+          app.latest = latest;
+          if (prevBoot !== undefined && prevBoot !== latest.boot && prevBoot !== null) loadPubkey(true).catch(() => {});
+        }
+        renderHero(); renderHealth();
+        verifyPending();
+      } catch (err) {
+        app.latestFailing = true;
+        renderHero();
+        throw err;
+      }
+    }
+
+    async function pollHistory() {
+      const data = await fetchJson("/history.json", Q('orderBy="$key"&limitToLast=200'));
+      app.hist = Object.keys(data || {}).sort().map(key => ({ key, e: data[key] || {} }))
+        .filter(i => typeof i.e === "object");
+      const live = new Set(shownEntries().map(i => cacheKey(i.key, i.e)));
+      for (const k of vcache.keys()) if (!live.has(k)) vcache.delete(k);
+      renderHistory();
+      verifyPending();
+    }
+
+    async function pollEvents() {
+      const data = await fetchJson("/events.json", Q('orderBy="$key"&limitToLast=10'));
+      app.events = Object.keys(data || {}).sort().reverse().map(key => ({ key, e: data[key] || {} }));
+      renderEvents();
+    }
+
+    async function loadPubkey(force) {
+      const pk = await fetchJson("/pubkey.json");
+      if (!pk || typeof pk.pubkey !== "string") { app.keyInfo = null; app.keyStatus = "missing"; scheduleRender(); return; }
+      if (!force && app.keyInfo && app.keyInfo.hex === pk.pubkey && app.keyInfo.reportedFp === pk.pubkey_fp) return;
+      app.keyInfo = await makeKeyInfo(pk);
+      app.keyStatus = app.keyInfo.pub ? "ok" : "missing";
+      vcache.clear();
+      scheduleRender();
+      verifyPending();
+    }
+
+    // Cheap 16-character check; fetches the whole key only when the fingerprint changed.
+    async function pollKeyFp() {
+      if (!app.keyInfo) return loadPubkey();
+      const fp = await fetchJson("/pubkey/pubkey_fp.json");
+      if (fp !== app.keyInfo.reportedFp) await loadPubkey();
+    }
+
+    // Each poller waits for its own request, backs off on errors and sleeps while the tab is hidden.
+    function startPoller(fn, baseMs) {
+      const p = { fails: 0, timer: null, paused: false };
+      const tick = async () => {
+        if (document.hidden) { p.paused = true; return; }
+        try { await fn(); p.fails = 0; } catch (err) { p.fails++; console.warn(fn.name, err.message); }
+        p.timer = setTimeout(tick, Math.min(baseMs * Math.pow(2, p.fails), 60000));
+      };
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && p.paused) { p.paused = false; tick(); }
+      });
+      tick();
+    }
+
+    function fmtClock(ms) {
+      return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+    function fmtStamp(ms) {
+      return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function renderVerifyBadge() {
+      const el = $("verifyBadge");
+      const L = app.latest;
+      let st = L ? stateOf("latest", L) : "pending";
+      const [cls, text] = VERIFY_TEXT[st];
+      el.className = "vbadge " + cls;
+      let label = text(app.keyInfo ? app.keyInfo.fp.slice(0, 8) : "");
+      if (st === "verified" && app.keyInfo && !app.keyInfo.match) {
+        el.className = "vbadge vb-warn";
+        label += " - KEY FINGERPRINT MISMATCH";
+      }
+      el.textContent = label;
+    }
+
+    function renderHero() {
+      const L = app.latest;
+      if (!L) { renderStale(); return; }
+      $("co2Val").textContent = L.co2_ppm;
+      const badge = $("statusBadge");
+      const known = ["GREEN", "YELLOW", "RED"].includes(L.status);
+      badge.textContent = L.status || "UNKNOWN";
+      badge.className = "badge " + (known ? L.status : "NA");
+
+      $("metaInfo").textContent = "Temp: " + L.temp_c + " °C | Humidity: " + L.humidity_pct + "% | Boot " +
+        (L.boot ?? "-") + " | Seq #" + (L.seq ?? "-");
+      const hasDev = typeof L.dev_ts === "number" && L.dev_ts > 0;
+      if (typeof L.dev_time === "string") {
+        $("metaTime").textContent = "Measured: " + L.dev_time.slice(0, 10) + " " + L.dev_time.slice(11, 19) +
+          " (UTC" + L.dev_time.slice(19) + ")";
+      } else if (typeof L.server_ts === "number") {
+        $("metaTime").textContent = "Measured: unknown (device clock not synced). Received " + fmtClock(L.server_ts);
+      } else {
+        $("metaTime").textContent = "";
+      }
+      if (hasDev && typeof L.server_ts === "number") {
+        const d = L.server_ts - L.dev_ts;
+        $("metaDelay").textContent = d < 0 ? "Delivery delay: device clock ahead of server by " + fmtDuration(-d)
+          : "Delivery delay: " + fmtDuration(d) + (L.backfill === true ? " (backfilled)" : "");
+      } else {
+        $("metaDelay").textContent = "";
+      }
+
+      const banner = $("alertBanner");
+      const alertText = {
+        active: "ALERT: buzzer on, phone notified",
+        snoozed: "Alert snoozed: buzzer silenced for 5 minutes",
+        pending: "CO2 is RED: confirming (needs 3 readings in a row)"
+      }[L.alert];
+      banner.className = "banner " + (alertText ? L.alert : "hidden");
+      banner.textContent = alertText || "";
+      renderVerifyBadge();
+      renderStale();
+    }
+
+    // Runs every second without a request so the age keeps counting between polls.
+    function renderStale() {
+      const L = app.latest;
+      const el = $("staleBanner");
+      const ref = L && (typeof L.server_ts === "number" ? L.server_ts : L.dev_ts);
+      const age = typeof ref === "number" ? Date.now() - ref : null;
+      let text = "";
+      if (app.latestFailing) text = "Cannot reach Firebase, retrying. Showing the last data received.";
+      else if (age !== null && age > 30000) text = "STALE: newest reading is " + fmtDuration(age) + " old (device offline or this computer's clock is off)";
+      el.textContent = text;
+      el.className = "banner stale" + (text ? "" : " hidden");
+    }
+
+    function renderHealth() {
+      const L = app.latest || {};
+      const f = (v, unit) => typeof v === "number" ? v.toLocaleString() + (unit || "") : "-";
+      const rows = [
+        ["Boot", f(L.boot)],
+        ["Seq", f(L.seq)],
+        ["Uptime", typeof L.uptime_s === "number" ? fmtDuration(L.uptime_s * 1000) : "-"],
+        ["Wi-Fi signal", typeof L.wifi_rssi === "number" ? L.wifi_rssi + " dBm (" + rssiWord(L.wifi_rssi) + ")" : "-"],
+        ["Free heap", f(L.heap_free, " B")],
+        ["Lowest heap", f(L.heap_min, " B")],
+        ["Previous upload", f(L.tx_ms_prev, " ms")]
+      ];
+      const dl = $("health");
+      dl.textContent = "";
+      for (const [k, v] of rows) {
+        const dt = document.createElement("dt"); dt.textContent = k;
+        const dd = document.createElement("dd"); dd.textContent = v;
+        dl.append(dt, dd);
+      }
+    }
+
+    function renderEvents() {
+      const ul = $("events");
+      ul.textContent = "";
+      if (!app.events.length) { const li = document.createElement("li"); li.textContent = "No events yet."; ul.append(li); return; }
+      const warn = ["wifi_down", "upload_fail", "buffer_overflow", "auth_fail", "atecc_fail"];
+      for (const { e } of app.events) {
+        const t = typeof e.dev_ts === "number" && e.dev_ts > 0 ? e.dev_ts : e.server_ts;
+        const li = document.createElement("li");
+        const time = document.createElement("span"); time.className = "ev-time";
+        time.textContent = typeof t === "number" ? fmtStamp(t) : "?";
+        const type = document.createElement("span");
+        type.className = "ev-type" + (warn.includes(e.type) ? " ev-warn" : "") + (e.type === "boot" ? " ev-bad" : "");
+        type.textContent = String(e.type || "event");
+        const detail = document.createElement("span");
+        detail.textContent = (e.detail || "") + (e.boot !== undefined ? " [boot " + e.boot + "]" : "");
+        li.append(time, type, detail);
+        ul.append(li);
+      }
+    }
+
+    let chart = null;
+    function initChart() {
+      if (typeof Chart === "undefined") return;
+      const dot = (c, pick) => c.raw && c.raw.y !== null && c.raw.y !== undefined ? pick(c.raw) : 0;
+      chart = new Chart($("co2Chart").getContext("2d"), {
+        type: "line",
+        data: {
+          datasets: [
+            {
+              label: "CO₂ (ppm)", data: [], borderColor: "#38bdf8", backgroundColor: "rgba(56, 189, 248, 0.15)",
+              borderWidth: 2, tension: 0, fill: true, spanGaps: false,
+              pointRadius: c => dot(c, p => (p.bf || p.flags.length || ["tampered", "invalid"].includes(p.state)) ? 4 : 2),
+              pointStyle: c => c.raw && (["tampered", "invalid"].includes(c.raw.state) || (c.raw.flags && c.raw.flags.length)) ? "crossRot" : "circle",
+              pointBackgroundColor: c => !c.raw ? "#38bdf8"
+                : (["tampered", "invalid"].includes(c.raw.state) || (c.raw.flags && c.raw.flags.length)) ? "#f87171"
+                : c.raw.bf ? "#fb923c" : (POINT_COLOR[c.raw.state] || "#38bdf8"),
+              pointBorderColor: c => !c.raw ? "#38bdf8"
+                : (["tampered", "invalid"].includes(c.raw.state) || (c.raw.flags && c.raw.flags.length)) ? "#f87171"
+                : c.raw.bf ? "#fb923c" : (POINT_COLOR[c.raw.state] || "#38bdf8")
+            },
+            { label: "800 ppm", data: [], borderColor: "#eab308", borderWidth: 1, borderDash: [6, 4], pointRadius: 0, fill: false },
+            { label: "1200 ppm", data: [], borderColor: "#ef4444", borderWidth: 1, borderDash: [6, 4], pointRadius: 0, fill: false }
+          ]
+        },
+        options: {
+          responsive: true, animation: false, parsing: false,
+          scales: {
+            x: {
+              type: "linear", ticks: { color: "#94a3b8", maxTicksLimit: 8, callback: v => fmtClock(v) },
+              grid: { color: "#334155" }
+            },
+            y: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" }, suggestedMin: 400 }
+          },
+          plugins: {
+            legend: { labels: { color: "#f8fafc" } },
+            tooltip: {
+              filter: item => item.datasetIndex === 0,
+              callbacks: {
+                title: items => fmtClock(items[0].parsed.x),
+                afterLabel: item => {
+                  const p = item.raw, out = ["seq " + p.seq + (p.bf ? " (backfilled)" : ""), VERIFY_TEXT[p.state][1](app.keyInfo ? app.keyInfo.fp.slice(0, 8) : "")];
+                  return out.concat(p.flags);
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function renderHistory() {
+      const flags = orderingFlags(app.hist);
+      const series = buildSeries(app.hist, flags, stateOf);
+      if (chart) {
+        chart.data.datasets[0].data = series.points;
+        const line = y => series.max === undefined ? [] : [{ x: series.min, y }, { x: series.max, y }];
+        chart.data.datasets[1].data = line(800);
+        chart.data.datasets[2].data = line(1200);
+        chart.options.scales.x.min = series.min;
+        chart.options.scales.x.max = series.max;
+        chart.update("none");
+      }
+
+      renderRunTiles(summarize(app.hist, app.latest, stateOf));
+      renderForecast();
+
+      const oc = $("orderCheck");
+      oc.textContent = "";
+      if (!flags.size) {
+        oc.textContent = "Order check: no replay or ordering problems in " + app.hist.length + " entries.";
+      } else {
+        oc.textContent = "Order check: " + flags.size + " flagged entries.";
+        oc.className = "flag";
+        for (const [key, list] of Array.from(flags).slice(0, 3)) {
+          const d = document.createElement("div"); d.className = "flag"; d.textContent = key + ": " + list.join("; ");
+          oc.append(d);
+        }
+      }
+      if (!flags.size) oc.className = "";
+      renderKeyLine();
+      renderVerifyBadge();
+    }
+
+    const RUN_T0 = Date.parse("2026-11-30T21:23:17-08:00");
+    // Whole-run numbers come from hourly.json when present; the fetched window is only the newest readings.
+    window.hourlyData = null;
+
+    function lastUploadProblem() {
+      for (const { e } of app.events) {
+        if (e.type !== "upload_fail") continue;
+        const t = event_time_ms(e);
+        const when = t ? fmtClock(t) : "?";
+        const d = String(e.detail || "");
+        return /^recovered/.test(d) ? when + ", " + d : when + ", " + (d || "failed") + " (not recovered yet)";
+      }
+      const hh = window.hourlyData && window.hourlyData.hours;
+      if (hh) {
+        for (let i = hh.length - 1; i >= 0; i--) {
+          for (let j = hh[i].ev.length - 1; j >= 0; j--) {
+            if (hh[i].ev[j][1] === "upload_fail") return hh[i].h.slice(5, 10) + " " + hh[i].ev[j][0] + ", " + hh[i].ev[j][2];
+          }
+        }
+      }
+      return "none recorded";
+    }
+    function event_time_ms(e) {
+      return typeof e.dev_ts === "number" && e.dev_ts > 0 ? e.dev_ts : (typeof e.server_ts === "number" ? e.server_ts : null);
+    }
+
+    function renderRunTiles(s) {
+      const hd = window.hourlyData;
+      const run = hd && hd.run && hd.run.run_boot !== undefined ? hd.run : null;
+      const t0 = run ? run.t0 : RUN_T0;
+      const tiles = [];
+      const tile = (k, v, bad) => tiles.push([k, v, bad]);
+      tile("Run time since T0", Date.now() > t0 ? fmtDuration(Date.now() - t0) : "-");
+      let caption;
+      if (run) {
+        tile("Received / expected", run.rx.toLocaleString() + " / " + run.exp.toLocaleString() + " - " + run.rate.toFixed(1) + "%");
+        tile("Missing", String(run.miss), run.miss > 0);
+        tile("Backfilled", String(run.boots.reduce((a, b) => a + b.bf, 0)));
+        caption = "Received, missing and backfilled cover the whole run since " + hd.run.t0_local.replace("T", " ").slice(0, 19) +
+          " (from hourly.json, generated " + fmtClock(hd.generated) + ").";
+      } else if (s) {
+        tile("Received / expected", s.received + " / " + s.expected + " - " + (100 * s.received / s.expected).toFixed(1) + "%");
+        tile("Missing", String(s.missing), s.missing > 0);
+        tile("Backfilled", String(s.backfilled));
+        caption = "Received, missing and backfilled cover only the last " + s.received + " readings fetched here (boot " + s.boot +
+          "). Run the aggregator for whole-run numbers.";
+      } else {
+        tile("Received / expected", "-"); tile("Missing", "-"); tile("Backfilled", "-");
+        caption = "No readings loaded yet.";
+      }
+      if (s) {
+        const failed = s.tampered + s.invalid;
+        tile("Verified signatures", s.verified + " / " + s.signed + (s.pending ? " (" + s.pending + " checking)" : "") + (failed ? ", " + failed + " FAILED" : ""), failed > 0);
+        caption += " Signatures cover the last " + s.received + " readings fetched here.";
+      } else {
+        tile("Verified signatures", "-");
+      }
+      tile("Reboots this run", run ? String(run.reboots.length) : "-", run && run.reboots.length > 0);
+      tile("Last upload problem", lastUploadProblem());
+      const box = $("runTiles");
+      box.textContent = "";
+      for (const [k, v, bad] of tiles) {
+        const d = document.createElement("div"); d.className = "tile";
+        const a = document.createElement("div"); a.className = "k"; a.textContent = k;
+        const b = document.createElement("div"); b.className = "v" + (bad ? " bad" : ""); b.textContent = v;
+        d.append(a, b);
+        box.append(d);
+      }
+      $("runCaption").textContent = caption;
+    }
+
+    function renderForecast() {
+      const rows = shownEntries().map(({ e }) => ({ t: measuredAt(e), ppm: e.co2_ppm }))
+        .filter(r => r.t !== null && typeof r.ppm === "number").sort((a, b) => a.t - b.t);
+      const uniq = rows.filter((r, i) => !i || r.t !== rows[i - 1].t);
+      const f = forecast(uniq);
+      const stale = uniq.length && Date.now() - uniq[uniq.length - 1].t > 15000;
+      const lines = $("fcLines");
+      lines.textContent = "";
+      let rate = "--";
+      let list = f.lines;
+      if (f.state === "none") list = ["Waiting for CO2 data"];
+      else if (stale) list = ["Reading is stale"];
+      else if (f.state === "collecting") list = ["Collecting trend..."].concat(f.lines);
+      else rate = (f.rate > 0 ? "+" : "") + f.rate.toFixed(1) + " ppm/min";
+      $("fcRate").textContent = rate;
+      for (const t of list) { const d = document.createElement("div"); d.textContent = t; lines.append(d); }
+    }
+
+    function renderKeyLine() {
+      const k = app.keyInfo, el = $("keyLine");
+      if (!k) { el.textContent = app.keyStatus === "missing" ? "Device key: none published or unreadable." : "Device key: loading..."; return; }
+      el.textContent = "Device key fingerprint (computed here): " + k.fp + " | reported by device: " + (k.reportedFp || "-") +
+        (k.match ? " | match" : " | MISMATCH") + ". Compare it with the board's boot log.";
+      el.className = k.match ? "" : "flag";
+    }
+
+    function renderAll() { renderHero(); renderHealth(); renderHistory(); renderEvents(); }
+
+    initChart();
+    renderHealth();
+    startPoller(pollLatest, 3000);
+    startPoller(pollHistory, 15000);
+    startPoller(pollEvents, 15000);
+    startPoller(pollKeyFp, 60000);
+    setInterval(renderStale, 1000);
+  </script>
+
+  <script>
+    // Day and Week views read ./hourly.json, written by tools/aggregate.py, never the full history.
+    (function () {
+      const COLORS = { GREEN: "#166534", YELLOW: "#854d0e", RED: "#991b1b" };
+      const STALE_MS = 15 * 60 * 1000;
+      const $$ = id => document.getElementById(id);
+      const view = { tab: "live", data: null, error: "", day: null, charts: {} };
+
+      function fmtLocal(ms, opts) {
+        const tz = view.data && view.data.tz;
+        return new Intl.DateTimeFormat([], Object.assign({ timeZone: tz || undefined }, opts)).format(new Date(ms));
+      }
+      const stamp = ms => fmtLocal(ms, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      function todayKey() {
+        const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: view.data.tz, year: "numeric", month: "2-digit", day: "2-digit" })
+          .formatToParts(new Date()).map(x => [x.type, x.value]));
+        return p.year + "-" + p.month + "-" + p.day;
+      }
+      const num = (v, nd) => v === null || v === undefined ? "-" : (nd ? v.toFixed(nd) : String(v));
+      const pct = v => v === null || v === undefined ? "-" : v.toFixed(1) + "%";
+
+      async function load() {
+        try {
+          const res = await fetch("./hourly.json", { cache: "no-store" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          view.data = await res.json();
+          window.hourlyData = view.data;
+          view.error = "";
+        } catch (err) {
+          view.error = err.message;
+        }
+        render();
+        if (typeof renderHistory === "function") renderHistory();
+      }
+
+      function renderStatus() {
+        const d = view.data;
+        const age = d ? Date.now() - d.generated : null;
+        const old = view.error || age > STALE_MS;
+        for (const el of document.querySelectorAll(".genline")) {
+          el.textContent = d ? "Generated at " + stamp(d.generated) + " (" + fmtDuration(Math.max(0, age)) + " ago)" : "No summary file loaded";
+        }
+        for (const el of document.querySelectorAll(".hint")) {
+          el.className = "banner stale hint" + (old ? "" : " hidden");
+          el.textContent = view.error
+            ? "hourly.json not available (" + view.error + "). Run: python3 tools/aggregate.py --watch 5"
+            : "Summary is older than 15 minutes. Run: python3 tools/aggregate.py --watch 5";
+        }
+      }
+
+      function chartFor(id, config) {
+        if (typeof Chart === "undefined") return null;
+        if (!view.charts[id]) {
+          const axis = { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } };
+          config.options = Object.assign({ responsive: true, animation: false }, config.options);
+          config.options.scales = Object.assign({ x: Object.assign({}, axis), y: Object.assign({}, axis) }, config.options.scales);
+          config.options.plugins = Object.assign({ legend: { labels: { color: "#f8fafc" } } }, config.options.plugins);
+          view.charts[id] = new Chart($$(id).getContext("2d"), config);
+        }
+        return view.charts[id];
+      }
+
+      const line = (label, data, color, extra) => Object.assign({
+        type: "line", label, data, borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: 2, tension: 0, spanGaps: false
+      }, extra);
+      const threshold = (label, n, color) => line(label, Array(n).fill(label === "800 ppm" ? 800 : 1200), color,
+        { borderWidth: 1, borderDash: [6, 4], pointRadius: 0 });
+
+      function co2Chart(id, labels, mean, lo, hi, peakLabel) {
+        const band = "rgba(56, 189, 248, 0.15)";
+        const sets = [
+          line(peakLabel || "Max", hi, "rgba(56, 189, 248, 0.4)", { borderWidth: 1, pointRadius: 0, fill: "+1", backgroundColor: band }),
+          line("Min", lo, "rgba(56, 189, 248, 0.4)", { borderWidth: 1, pointRadius: 0 }),
+          line("Mean", mean, "#38bdf8"),
+          threshold("800 ppm", labels.length, "#eab308"),
+          threshold("1200 ppm", labels.length, "#ef4444")
+        ];
+        const c = chartFor(id, { type: "line", data: { labels, datasets: sets }, options: { scales: { y: { suggestedMin: 400, ticks: { color: "#94a3b8" }, grid: { color: "#334155" } } } } });
+        if (!c) return;
+        c.data.labels = labels;
+        c.data.datasets.forEach((d, i) => { d.data = sets[i].data; });
+        c.update("none");
+      }
+
+      function mixChart(id, labels, rows) {
+        const sets = ["GREEN", "YELLOW", "RED"].map((s, i) => ({
+          label: s, backgroundColor: COLORS[s], data: rows.map(r => r ? r[["g", "y", "r"][i]] : null)
+        }));
+        const c = chartFor(id, {
+          type: "bar", data: { labels, datasets: sets },
+          options: { scales: { x: { stacked: true, ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }, y: { stacked: true, max: 100, ticks: { color: "#94a3b8", callback: v => v + "%" }, grid: { color: "#334155" } } } }
+        });
+        if (!c) return;
+        c.data.labels = labels;
+        c.data.datasets.forEach((d, i) => { d.data = sets[i].data; });
+        c.update("none");
+      }
+
+      function cell(tr, text, cls, title) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        if (cls) td.className = cls;
+        if (title) td.title = title;
+        tr.append(td);
+      }
+      function fillTable(table, heads, rows) {
+        table.textContent = "";
+        const tr = document.createElement("tr");
+        heads.forEach((h, i) => { const th = document.createElement("th"); th.textContent = h; if (h === "Events") th.className = "txt"; tr.append(th); });
+        const thead = document.createElement("thead"); thead.append(tr);
+        const tbody = document.createElement("tbody");
+        for (const r of rows) tbody.append(r);
+        table.append(thead, tbody);
+      }
+
+      function eventSummary(h) {
+        const counts = new Map();
+        for (const ev of h.ev) counts.set(ev[1], (counts.get(ev[1]) || 0) + 1);
+        let text = Array.from(counts, ([k, n]) => k + (n > 1 ? " x" + n : "")).join(", ");
+        if (h.ev_more) text += " (+" + h.ev_more + " more)";
+        return { text, title: h.ev.map(e => e[0] + " " + e[1] + (e[2] ? " " + e[2] : "")).join("\n") };
+      }
+
+      function renderDay() {
+        const d = view.data;
+        const sel = $$("daySel");
+        const days = d.days.filter(x => x.hours > 0).map(x => x.d);
+        if (!days.length) return;
+        if (!view.day || !days.includes(view.day)) view.day = days.includes(todayKey()) ? todayKey() : days[days.length - 1];
+        if (sel.options.length !== days.length || sel.options[0].value !== days[0]) {
+          sel.textContent = "";
+          for (const k of days) { const o = document.createElement("option"); o.value = k; o.textContent = k; sel.append(o); }
+        }
+        sel.value = view.day;
+
+        const byHour = new Map(d.hours.filter(h => h.h.slice(0, 10) === view.day).map(h => [Number(h.h.slice(11)), h]));
+        const labels = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+        const at = i => byHour.get(i);
+        co2Chart("dayCo2", labels,
+          labels.map((_, i) => at(i) && at(i).co2 ? at(i).co2[0] : null),
+          labels.map((_, i) => at(i) && at(i).co2 ? at(i).co2[1] : null),
+          labels.map((_, i) => at(i) && at(i).co2 ? at(i).co2[2] : null));
+        mixChart("dayMix", labels, labels.map((_, i) => at(i) || null));
+
+        const rows = [];
+        for (const [hr, h] of Array.from(byHour).sort((a, b) => a[0] - b[0])) {
+          const tr = document.createElement("tr");
+          cell(tr, labels[hr] + ":00");
+          cell(tr, h.rx + " / " + h.exp);
+          cell(tr, String(h.miss), h.miss > 0 ? "gap-bad" : "");
+          cell(tr, String(h.bf));
+          cell(tr, h.co2 ? String(h.co2[0]) : "-");
+          cell(tr, h.co2 ? String(h.co2[2]) : "-");
+          cell(tr, num(h.temp, 1));
+          cell(tr, num(h.hum, 1));
+          const ev = eventSummary(h);
+          cell(tr, ev.text || "-", "txt", ev.title);
+          rows.push(tr);
+        }
+        fillTable($$("dayTable"), ["Hour", "Received / expected", "Missing", "Backfilled", "Mean CO2", "Max CO2", "Temp C", "Humidity %", "Events"], rows);
+      }
+
+      function renderRun() {
+        const r = view.data.run;
+        const dl = $$("runBlock");
+        dl.textContent = "";
+        const ul = $$("runBoots");
+        ul.textContent = "";
+        const add = (k, v) => {
+          const dt = document.createElement("dt"); dt.textContent = k;
+          const dd = document.createElement("dd"); dd.textContent = v;
+          dl.append(dt, dd);
+        };
+        add("T0 (run start)", r.t0_local ? fmtLocal(r.t0, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-");
+        if (r.run_boot === undefined) { add("Run", "No boot matches T0 in the data yet"); return; }
+        add("Elapsed", fmtDuration(r.elapsed_s * 1000));
+        add("Uptime", fmtDuration(r.uptime_s * 1000) + " (" + num(r.uptime_pct, 1) + "% of elapsed)");
+        add("Received / expected", r.rx.toLocaleString() + " / " + r.exp.toLocaleString() + " (" + r.miss + " missing)");
+        add("Delivery rate", num(r.rate, 2) + "%");
+        add("Rate against the clock", num(r.rate_clock, 2) + "% of " + r.clock_exp.toLocaleString() + " slots, counts reboot downtime");
+        add("Reboots", String(r.reboots.length));
+        for (const b of r.boots) {
+          const li = document.createElement("li");
+          li.textContent = "Boot " + b.boot + " (reset=" + b.reset + "): received " + b.rx + " of " + b.exp + ", " + b.miss + " missing, " +
+            b.bf + " backfilled, uptime " + fmtDuration(b.uptime_s * 1000);
+          ul.append(li);
+        }
+      }
+
+      function renderWeek() {
+        renderRun();
+        const days = view.data.days.filter(x => x.hours > 0).slice(-7);
+        const labels = days.map(x => x.d.slice(5));
+        co2Chart("weekCo2", labels, days.map(x => x.co2 ? x.co2[0] : null), days.map(() => null), days.map(x => x.co2 ? x.co2[2] : null), "Peak");
+        mixChart("weekMix", labels, days);
+        const rows = days.map(x => {
+          const tr = document.createElement("tr");
+          cell(tr, x.d);
+          cell(tr, x.co2 ? String(x.co2[0]) : "-");
+          cell(tr, x.co2 ? String(x.co2[2]) : "-");
+          cell(tr, num(x.red_h, 2));
+          cell(tr, pct(x.g)); cell(tr, pct(x.y)); cell(tr, pct(x.r));
+          cell(tr, x.rate === null ? "-" : x.rate.toFixed(2) + "% (" + x.rx + "/" + x.exp + ")");
+          cell(tr, String(x.reboots));
+          return tr;
+        });
+        fillTable($$("weekTable"), ["Day", "Mean CO2", "Peak CO2", "Hours in RED", "GREEN", "YELLOW", "RED", "Delivery", "Reboots"], rows);
+      }
+
+      function render() {
+        renderStatus();
+        if (!view.data || view.tab === "live") return;
+        if (view.tab === "day") renderDay(); else renderWeek();
+      }
+
+      function setTab(tab) {
+        view.tab = tab;
+        for (const b of document.querySelectorAll(".tab")) b.classList.toggle("on", b.dataset.tab === tab);
+        for (const t of ["live", "day", "week"]) $$("view-" + t).classList.toggle("hidden", t !== tab);
+        try { history.replaceState(null, "", "#" + tab); } catch (err) {}
+        if (tab !== "live") { render(); load(); }
+        else if (typeof chart !== "undefined" && chart) chart.resize();
+      }
+
+      $$("tabs").addEventListener("click", ev => { if (ev.target.dataset.tab) setTab(ev.target.dataset.tab); });
+      $$("daySel").addEventListener("change", ev => { view.day = ev.target.value; renderDay(); });
+      setInterval(() => { if (!document.hidden) load(); }, 60000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+      load();
+      const start = location.hash.slice(1);
+      if (start === "day" || start === "week") setTab(start);
+    })();
   </script>
 </body>
 </html>
