@@ -6,6 +6,7 @@
 #include <SensirionI2CScd4x.h>
 #include "iot_pins.h"
 #include "iot_display.h"
+#include "iot_ca_certs.h"
 #include "secrets.h"
 
 SensirionI2CScd4x scd4x;
@@ -13,6 +14,9 @@ uint32_t seq = 0;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 30;
 constexpr uint32_t MEASUREMENT_INTERVAL_MS = 5000;
 uint32_t lastMeasurementCheckMs = 0;
+
+// Set by the serial command "CA WRONG" to prove the device rejects an untrusted chain.
+bool useWrongCa = false;
 
 constexpr uint16_t FIRST_RED_PPM = 1201;
 constexpr size_t SAMPLE_COUNT = 13;  // One minute at the normal sampling interval.
@@ -121,13 +125,21 @@ void connectWiFi() {
   Serial.println(WiFi.localIP());
 }
 
+// Prints the mbedTLS error so a certificate failure is visible on serial
+// (an X509 verify failure shows as -9984).
+void reportTlsError(WiFiClientSecure& client) {
+  char msg[128];
+  const int code = client.lastError(msg, sizeof(msg));
+  if (code != 0) Serial.printf("TLS error %d: %s\n", code, msg);
+}
+
 void sendToFirebase(uint16_t co2, float tempC, float humPct) {
   if (WiFi.status() != WL_CONNECTED) {
     connectWiFi();
   }
 
   WiFiClientSecure client;
-  client.setInsecure(); // Skip root cert validation for fast Lab 5 checkoff
+  client.setCACert(useWrongCa ? WRONG_CA_PEM : FIREBASE_ROOT_CA_PEM);
 
   HTTPClient https;
 
@@ -154,6 +166,7 @@ void sendToFirebase(uint16_t co2, float tempC, float humPct) {
     https.addHeader("Content-Type", "application/json");
     int httpCode = https.PUT(payload);
     Serial.printf("[PUT latest] HTTP %d\n", httpCode);
+    if (httpCode < 0) reportTlsError(client);
     https.end();
   }
 
@@ -163,6 +176,7 @@ void sendToFirebase(uint16_t co2, float tempC, float humPct) {
     https.addHeader("Content-Type", "application/json");
     int httpCode = https.POST(payload);
     Serial.printf("[POST history] HTTP %d | CO2: %u ppm | Temp: %.1f C\n", httpCode, co2, tempC);
+    if (httpCode < 0) reportTlsError(client);
     https.end();
   }
 }
@@ -191,7 +205,29 @@ void setup() {
   lastMeasurementCheckMs = millis();
 }
 
+void checkSerialCommand() {
+  static char line[16];
+  static size_t len = 0;
+  while (Serial.available() > 0) {
+    const char c = Serial.read();
+    if (c != '\n' && c != '\r') {
+      if (len < sizeof(line) - 1) line[len++] = c;
+      continue;
+    }
+    line[len] = '\0';
+    len = 0;
+    if (strcmp(line, "CA WRONG") == 0) {
+      useWrongCa = true;
+      Serial.println("CA set: WRONG root (DigiCert Global Root G2); uploads should fail");
+    } else if (strcmp(line, "CA GOOD") == 0) {
+      useWrongCa = false;
+      Serial.println("CA set: GOOD root (GTS Root R1)");
+    }
+  }
+}
+
 void loop() {
+  checkSerialCommand();
   checkButton2();
 
   const uint32_t now = millis();
