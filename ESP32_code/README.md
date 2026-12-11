@@ -1,6 +1,6 @@
 # Study Not Stuffy: ESP32 CO2 monitor
 
-Reads an SCD40 every 5 s, shows a CO2 forecast on the OLED (Button 2), and uploads each reading
+Reads an SCD41 every 5 s, shows a CO2 forecast on the OLED (Button 2), and uploads each reading
 to Firebase Realtime Database over verified TLS.
 
 ## Setup (credentials live in the board's NVS, not in the code)
@@ -35,7 +35,7 @@ software on a computer attached over USB cannot trigger them on its own.
 
 The LEDs show the newest reading: green below 800 ppm, yellow from 800, red above 1200. The OLED
 shows the live reading, Wi-Fi state, buffered count and alert state; Button 2 shows the time-to-red
-forecast for 10 s. After 3 red readings in a row (about 15 s) the buzzer beeps every 10 s until
+forecast for 10 s. After 3 red readings in a row (about 15 s) the buzzer gives three short beeps every 5 s until
 CO2 leaves red; Button 1 snoozes it for 5 min (cleared when CO2 leaves red).
 
 Phone push: install the ntfy app, subscribe to the topic you gave `PROVISION` as `ntfy_topic`, and
@@ -69,7 +69,7 @@ database is only as trustworthy as that comparison.
    Copy its **User UID**.
 3. Authentication > Settings > User actions: disable **sign-up**, so nobody can add users.
 4. Realtime Database > Rules: paste `firebase/database.rules.json` and replace
-   `DEVICE_UID_PLACEHOLDER` with the UID. Publish.
+   the UID in the `.write` rule with your device user's UID. Publish.
 5. `PROVISION` the board with the web API key (Project settings > General), the device email
    and the device password.
 
